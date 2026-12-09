@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PocketWatch — Debug Console</title>
+<style>
+:root{
+  --bg:#000000; --panel:#181818; --raised:#202020; --line:#282828;
+  --text:#FFFFFF; --dim:#8E8E93;
+  --acc:#FF9F0A; --blue:#0A84FF; --good:#30D158; --bad:#FF453A; --cyan:#64D2FF; --purple:#BF5AF2;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:13px/1.45 ui-monospace,"SF Mono","JetBrains Mono",Menlo,monospace}
+header{display:flex;gap:16px;align-items:center;padding:12px 20px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--bg);z-index:2;flex-wrap:wrap}
+header .title{font-size:18px;font-weight:700;color:var(--acc);letter-spacing:.5px}
+header .k{color:var(--dim)}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--bad);display:inline-block}
+.dot.on{background:var(--good)}
+main{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:16px;padding:16px 20px;max-width:1440px;margin:0 auto}
+@media (max-width:1000px){main{grid-template-columns:1fr}}
+section{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px}
+h2{margin:0 0 12px;font-size:11px;color:var(--dim);text-transform:uppercase;letter-spacing:1.4px;font-weight:600}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.stat{background:#101010;border:1px solid var(--line);border-radius:10px;padding:10px}
+.stat span{display:block;font-size:10px;color:var(--dim);text-transform:uppercase}
+.stat b{display:block;font-size:15px;margin-top:3px;font-variant-numeric:tabular-nums}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0}
+button{background:var(--raised);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:7px 12px;font:inherit;cursor:pointer}
+button:hover{border-color:var(--dim)}
+button.on{background:var(--good);border-color:var(--good);color:#000;font-weight:700}
+button.acc{background:var(--acc);border-color:var(--acc);color:#000;font-weight:700}
+button.blue{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:700}
+input[type=text],select{background:#101010;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:7px 10px;font:inherit}
+input[type=text]{flex:1;min-width:180px}
+canvas{width:100%;height:180px;display:block;background:#0d0d0f;border:1px solid var(--line);border-radius:10px}
+.log{
+  height:360px;overflow:auto;background:#0d0d0f;border:1px solid var(--line);border-radius:10px;
+  padding:10px;font-size:12px;white-space:pre-wrap;word-break:break-word
+}
+.log .tx{color:var(--acc)}
+.log .rx{color:var(--text)}
+.log .sys{color:var(--cyan)}
+.small{color:var(--dim);font-size:11px}
+</style>
+</head>
+<body>
+<header>
+  <span><span id="conn" class="dot"></span> <span id="via" class="k">—</span></span>
+  <button id="usb" class="acc">USB</button>
+  <button id="bt" class="blue">Bluetooth</button>
+  <span class="title" id="scr">OFFLINE</span>
+  <span><span class="k">PM</span> <span id="pm">—</span></span>
+  <span><span class="k">BAT</span> <span id="bat">—</span></span>
+  <span><span class="k">RAM</span> <span id="ram">—</span></span>
+  <span><span class="k">PSRAM</span> <span id="psram">—</span></span>
+  <span><span class="k">WiFi</span> <span id="wifi">—</span></span>
+  <span><span class="k">AND</span> <span id="and">—</span></span>
+</header>
+
+<main>
+  <div style="display:flex;flex-direction:column;gap:16px">
+    <section>
+      <h2>Живая телеметрия (@S)</h2>
+      <div class="grid">
+        <div class="stat"><span>Режим питания</span><b id="stPm">—</b></div>
+        <div class="stat"><span>ЭКО</span><b id="stEco">—</b></div>
+        <div class="stat"><span>Шаги</span><b id="stSteps">—</b></div>
+        <div class="stat"><span>Микрофон</span><b id="stMic">—</b></div>
+        <div class="stat"><span>Динамик / Громк.</span><b id="stSpk">—</b></div>
+        <div class="stat"><span>AI Статус</span><b id="stAi">—</b></div>
+      </div>
+    </section>
+
+    <section>
+      <h2>График (RAM КБ / Шум дБ / Батарея %)</h2>
+      <canvas id="chart" width="1000" height="320"></canvas>
+      <div class="small" style="margin-top:6px">
+        <span style="color:#0A84FF">■ Internal RAM (КБ)</span> ·
+        <span style="color:#FF9F0A">■ Микрофон (дБ)</span> ·
+        <span style="color:#30D158">■ Батарея (%)</span>
+      </div>
+    </section>
+
+    <section>
+      <h2>Управление часами и приложениями</h2>
+      <div class="row">
+        <button data-c="home">На циферблат</button>
+        <button data-c="btn 0">Кнопка PWR (верх)</button>
+        <button data-c="btn 1">Кнопка BOOT (низ)</button>
+        <select id="app"><option value="">Открыть приложение…</option></select>
+      </div>
+      <div class="row">
+        <button id="bMic">Микрофон</button>
+        <button id="bSpk">Динамик</button>
+        <button id="bEco">ЭКО</button>
+        <button data-c="config">Запросить @C</button>
+        <button data-c="pm">PM Locks</button>
+        <button data-c="bat">Лог @B</button>
+      </div>
+      <div class="row">
+        <input type="text" id="aiTxt" placeholder="Быстрый вопрос DeepSeek (aiask ...)">
+        <button id="aiSend" class="blue">Спросить AI</button>
+      </div>
+      <div class="small" id="aiStateBox">AI: —</div>
+    </section>
+  </div>
+
+  <section style="display:flex;flex-direction:column;gap:10px">
+    <div class="row" style="justify-content:space-between;margin:0">
+      <h2 style="margin:0">Терминал (USB Serial / BLE)</h2>
+      <label class="small"><input type="checkbox" id="showS"> показывать @S</label>
+    </div>
+    <div class="log" id="log"></div>
+    <div class="row" style="margin:0">
+      <input type="text" id="cmd" placeholder="Команда (wifi SSID PASS | aikey sk-... | loc lat lon city | bright 80)">
+      <button id="sendBtn" class="acc">Отправить</button>
+      <button id="clearBtn">Очистить</button>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const PM_NAMES = ['ACTIVE', 'DIMMED', 'SLEEP', 'ECO', 'CRITICAL'];
+const AI_NAMES = ['OFF', 'CONNECTING', 'READY', 'LISTENING', 'THINKING', 'SPEAKING', 'ERROR'];
+const APPS = ['ai', 'weather', 'radar', 'clock', 'qr', 'noise', 'badge', 'timer', 'stopwatch', 'torch', 'games', 'style', 'notify', 'music', 'camera', 'bt', 'ball', 'xo', 'eight', 'coin', 'dice', 'maze'];
+
+APPS.forEach(a => $('app').add(new Option(a, a)));
+$('app').onchange = e => { if (e.target.value) send('open ' + e.target.value); e.target.value = ''; };
+
+const SVC = '50495044-4247-4b45-5950-455400000001';
+const RX  = '50495044-4247-4b45-5950-455400000002';
+const TX  = '50495044-4247-4b45-5950-455400000003';
+
+let port = null, bt = null, btq = Promise.resolve(), st = null, alive = 0;
+const samples = [];
+
+function appendLog(cls, text) {
+  const el = $('log');
+  const div = document.createElement('div');
+  div.className = cls;
+  div.textContent = text;
+  el.appendChild(div);
+  while (el.children.length > 300) el.removeChild(el.firstChild);
+  el.scrollTop = el.scrollHeight;
+}
+
+async function send(c) {
+  appendLog('tx', '> ' + c);
+  const data = new TextEncoder().encode(c + '\n');
+  if (port && port.writable) {
+    const w = port.writable.getWriter();
+    await w.write(data);
+    w.releaseLock();
+  } else if (bt) {
+    btq = btq.then(() => bt.writeValueWithoutResponse(data)).catch(() => {});
+    return btq;
+  }
+}
+
+$('usb').onclick = async () => {
+  try {
+    port = await navigator.serial.requestPort({filters: [{usbVendorId: 0x303a}]});
+    await port.open({baudRate: 115200});
+    try { await port.setSignals({dataTerminalReady: false, requestToSend: false}); } catch (e) {}
+    $('via').textContent = 'USB';
+    appendLog('sys', '[USB connected]');
+    (async () => {
+      const dec = new TextDecoder(), r = port.readable.getReader();
+      let acc = '';
+      try {
+        for (;;) {
+          const {value, done} = await r.read();
+          if (done) break;
+          acc += dec.decode(value, {stream: true});
+          let i;
+          while ((i = acc.indexOf('\n')) >= 0) {
+            onLine(acc.slice(0, i).replace(/\r$/, ''));
+            acc = acc.slice(i + 1);
+          }
+        }
+      } catch (e) { $('via').textContent = 'USB отключён'; }
+    })();
+    setTimeout(() => send('config'), 500);
+  } catch (e) { if (e.name !== 'NotFoundError') $('via').textContent = 'USB: ' + e.message; }
+};
+
+$('bt').onclick = async () => {
+  try {
+    const dev = await navigator.bluetooth.requestDevice({filters: [{name: 'PocketWatch'}], optionalServices: [SVC]});
+    const srv = await dev.gatt.connect(), svc = await srv.getPrimaryService(SVC);
+    const tx = await svc.getCharacteristic(TX);
+    bt = await svc.getCharacteristic(RX);
+    let acc = '';
+    tx.addEventListener('characteristicvaluechanged', e => {
+      acc += new TextDecoder().decode(e.target.value);
+      let i;
+      while ((i = acc.indexOf('\n')) >= 0) { onLine(acc.slice(0, i)); acc = acc.slice(i + 1); }
+    });
+    await tx.startNotifications();
+    dev.addEventListener('gattserverdisconnected', () => { bt = null; $('via').textContent = 'BLE потерян'; });
+    $('via').textContent = 'Bluetooth';
+    appendLog('sys', '[BLE connected]');
+    send('config');
+  } catch (e) { if (e.name !== 'NotFoundError') $('via').textContent = 'BLE: ' + e.message; }
+};
+
+document.querySelectorAll('[data-c]').forEach(b => b.onclick = () => send(b.dataset.c));
+$('bMic').onclick = () => send('mic ' + (st && st.mic ? 0 : 1));
+$('bSpk').onclick = () => send('spk ' + (st && st.spk ? 0 : 1));
+$('bEco').onclick = () => send('eco ' + (st && st.eco ? 0 : 1));
+$('aiSend').onclick = () => { const t = $('aiTxt').value.trim(); if (t) send('aiask ' + t); };
+$('aiTxt').onkeydown = e => { if (e.key === 'Enter') $('aiSend').click(); };
+$('sendBtn').onclick = () => { const c = $('cmd').value.trim(); if (c) { send(c); $('cmd').value = ''; } };
+$('cmd').onkeydown = e => { if (e.key === 'Enter') $('sendBtn').click(); };
+$('clearBtn').onclick = () => $('log').innerHTML = '';
+
+function drawChart() {
+  const c = $('chart'), g = c.getContext('2d'), W = c.width, H = c.height;
+  g.clearRect(0, 0, W, H);
+  if (samples.length < 2) return;
+  const maxRam = Math.max(120, ...samples.map(s => s.ram));
+  const plot = (fn, col, maxV) => {
+    g.strokeStyle = col; g.lineWidth = 2.5; g.beginPath();
+    samples.forEach((s, i) => {
+      const x = i / (samples.length - 1) * (W - 20) + 10;
+      const y = H - 12 - Math.min(1, Math.max(0, fn(s) / maxV)) * (H - 24);
+      i ? g.lineTo(x, y) : g.moveTo(x, y);
+    });
+    g.stroke();
+  };
+  g.strokeStyle = '#222'; g.lineWidth = 1;
+  for (let k = 0; k <= 4; k++) { const y = 12 + k * (H - 24) / 4; g.beginPath(); g.moveTo(0, y); g.lineTo(W, y); g.stroke(); }
+  plot(s => s.ram, '#0A84FF', maxRam);
+  plot(s => s.db < 0 ? 0 : s.db, '#FF9F0A', 100);
+  plot(s => s.bat < 0 ? 0 : s.bat, '#30D158', 100);
+}
+
+function onLine(l) {
+  if (l.startsWith('@S ')) {
+    if ($('showS').checked) appendLog('rx', l);
+    try {
+      st = JSON.parse(l.slice(3));
+      alive = Date.now();
+      $('scr').textContent = (st.scr || '?').toUpperCase();
+      $('pm').textContent = PM_NAMES[st.pm] || st.pm;
+      $('bat').textContent = st.bat >= 0 ? `${st.bat}%${st.ch ? '⚡' : ''}` : '—';
+      $('ram').textContent = `${st.ram}K`;
+      $('psram').textContent = `${st.psram}K`;
+      $('wifi').textContent = st.wifi ? 'ON' : 'OFF';
+      $('and').textContent = st.and ? 'OK' : '--';
+
+      $('stPm').textContent = PM_NAMES[st.pm] || st.pm;
+      $('stEco').textContent = st.eco ? 'ВКЛ' : 'ВЫКЛ';
+      $('stSteps').textContent = String(st.st);
+      $('stMic').textContent = st.mic ? (st.db >= 0 ? `${st.db} дБ` : 'ВКЛ') : 'ВЫКЛ';
+      $('stSpk').textContent = `${st.spk ? 'ВКЛ' : 'ВЫКЛ'} (${st.vol}%)`;
+      $('stAi').textContent = AI_NAMES[st.ai] || String(st.ai);
+
+      $('bMic').classList.toggle('on', !!st.mic);
+      $('bSpk').classList.toggle('on', !!st.spk);
+      $('bEco').classList.toggle('on', !!st.eco);
+
+      samples.push(st);
+      if (samples.length > 120) samples.shift();
+      drawChart();
+    } catch (e) {}
+    return;
+  }
+  if (l.startsWith('@A ')) {
+    try {
+      const a = JSON.parse(l.slice(3));
+      $('aiStateBox').textContent = `AI [${AI_NAMES[a.state] || a.state}]: ${a.text || ''}`;
+    } catch (e) {}
+  }
+  appendLog('rx', l);
+}
+
+setInterval(() => $('conn').classList.toggle('on', Date.now() - alive < 2500), 500);
+</script>
+</body>
+</html>

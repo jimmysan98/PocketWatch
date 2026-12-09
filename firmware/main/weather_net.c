@@ -1,0 +1,210 @@
+#include "board.h"
+#include "shell.h"
+#include "weather.h"
+#include "cJSON.h"
+#include "esp_crt_bundle.h"
+#include "esp_heap_caps.h"
+#include "esp_http_client.h"
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "nvs.h"
+#include <stdio.h>
+#include <string.h>
+
+static const char *TAG = "weather_net";
+static double s_lat = 41.3111, s_lon = 69.2797;
+static char s_city[32] = "Ташкент";
+static char s_err[36] = "";
+static volatile bool s_busy = false;
+
+static int64_t civil_to_unix_utc(int y, int m, int d, int hh, int mm, int ss)
+{
+    y -= (m <= 2);
+    int64_t era = (y >= 0 ? y : y - 399) / 400;
+    int64_t yoe = y - era * 400;
+    int64_t doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    int64_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    int64_t days = era * 146097 + doe - 719468;
+    return days * 86400LL + (int64_t)hh * 3600LL + (int64_t)mm * 60LL + ss;
+}
+
+static void try_sync_time_iso_gmt(const char *iso)
+{
+    if (!iso || time_is_valid()) return;
+    int y = 0, mo = 0, d = 0, hh = 0, mm = 0, ss = 0;
+    if (sscanf(iso, "%d-%d-%dT%d:%d:%d", &y, &mo, &d, &hh, &mm, &ss) >= 5 && y >= 2025 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31) {
+        int64_t u = civil_to_unix_utc(y, mo, d, hh, mm, ss);
+        if (u >= 1735689600LL) {
+            time_set_unix(u);
+            ui_lock(); shell_time(u, tz_min); ui_unlock();
+            ESP_LOGI(TAG, "Time synced from Open-Meteo GMT: %s", iso);
+        }
+    }
+}
+
+void weather_net_init(void)
+{
+    nvs_handle_t h;
+    if (nvs_open("pw_loc", NVS_READONLY, &h) == ESP_OK) {
+        size_t n = sizeof s_lat; nvs_get_blob(h, "lat", &s_lat, &n);
+        n = sizeof s_lon; nvs_get_blob(h, "lon", &s_lon, &n);
+        n = sizeof s_city; nvs_get_str(h, "city", s_city, &n);
+        nvs_close(h);
+    }
+}
+
+void weather_net_set_loc(double lat, double lon, const char *city)
+{
+    s_lat = lat; s_lon = lon;
+    if (city && city[0]) snprintf(s_city, sizeof s_city, "%s", city);
+    nvs_handle_t h;
+    if (nvs_open("pw_loc", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_blob(h, "lat", &s_lat, sizeof s_lat);
+        nvs_set_blob(h, "lon", &s_lon, sizeof s_lon);
+        nvs_set_str(h, "city", s_city);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+}
+
+void weather_net_get_loc(double *lat, double *lon, char *city, size_t c_len)
+{
+    if (lat) *lat = s_lat;
+    if (lon) *lon = s_lon;
+    if (city && c_len) snprintf(city, c_len, "%s", s_city);
+}
+
+static int http_fetch(const char *url, bool use_crt, char *resp, size_t rcap, int *out_code)
+{
+    esp_http_client_config_t cfg = {
+        .url = url,
+        .timeout_ms = 8000,
+        .buffer_size = 1024,
+        .buffer_size_tx = 512,
+        .crt_bundle_attach = use_crt ? esp_crt_bundle_attach : NULL,
+    };
+    esp_http_client_handle_t cli = esp_http_client_init(&cfg);
+    if (!cli) return -1;
+    int total = -1;
+    *out_code = 0;
+    esp_err_t err = esp_http_client_open(cli, 0);
+    if (err == ESP_OK) {
+        esp_http_client_fetch_headers(cli);
+        *out_code = esp_http_client_get_status_code(cli);
+        total = 0;
+        while (total < (int)rcap - 1) {
+            int r = esp_http_client_read(cli, resp + total, (int)(rcap - 1 - (size_t)total));
+            if (r <= 0) break;
+            total += r;
+        }
+        resp[total] = 0;
+        esp_http_client_close(cli);
+    } else {
+        ESP_LOGW(TAG, "HTTP open failed (%s): %s", use_crt ? "HTTPS" : "HTTP", esp_err_to_name(err));
+    }
+    esp_http_client_cleanup(cli);
+    return total;
+}
+
+static bool parse_open_meteo(const char *resp, int len)
+{
+    cJSON *j = cJSON_ParseWithLength(resp, (size_t)len);
+    cJSON *cur = j ? cJSON_GetObjectItem(j, "current") : NULL;
+    if (!cur) {
+        cJSON_Delete(j);
+        return false;
+    }
+    const char *iso = cJSON_GetStringValue(cJSON_GetObjectItem(cur, "time"));
+    try_sync_time_iso_gmt(iso);
+
+    float t = (float)cJSON_GetNumberValue(cJSON_GetObjectItem(cur, "temperature_2m"));
+    cJSON *fj = cJSON_GetObjectItem(cur, "apparent_temperature");
+    float f = cJSON_IsNumber(fj) ? (float)fj->valuedouble : t;
+    int hum = (int)cJSON_GetNumberValue(cJSON_GetObjectItem(cur, "relative_humidity_2m"));
+    float w = (float)cJSON_GetNumberValue(cJSON_GetObjectItem(cur, "wind_speed_10m"));
+    int cd  = (int)cJSON_GetNumberValue(cJSON_GetObjectItem(cur, "weather_code"));
+    ui_lock();
+    weather_set(t, f, hum, w, cd, s_city, NULL, false);
+    ui_unlock();
+    ESP_LOGI(TAG, "Open-Meteo: %.1f C, feel=%.1f, hum=%d%%, wind=%.1f, code=%d", t, f, hum, w, cd);
+    cJSON_Delete(j);
+    return true;
+}
+
+static void fetch_task(void *arg)
+{
+    (void)arg;
+    s_err[0] = 0;
+    if (ble_android_connected()) ble_android_send_json("{\"c\":\"sync_weather\"}\n");
+
+    char ssid[33] = {0}, pass[65] = {0};
+    wifi_mgr_get_creds(ssid, sizeof ssid, pass, sizeof pass);
+    if (!ssid[0]) {
+        snprintf(s_err, sizeof s_err, "Нет Wi-Fi");
+        s_busy = false;
+        vTaskDelete(NULL);
+        return;
+    }
+
+    wifi_mgr_acquire(true);
+    for (int i = 0; i < 65 && !wifi_mgr_is_connected(); i++) vTaskDelay(pdMS_TO_TICKS(150));
+
+    if (!wifi_mgr_is_connected()) {
+        const char *we = wifi_mgr_last_err();
+        snprintf(s_err, sizeof s_err, "%s", (we && we[0]) ? we : "Нет связи Wi-Fi");
+        wifi_mgr_release();
+        s_busy = false;
+        vTaskDelete(NULL);
+        return;
+    }
+
+    /* Даём SNTP немного времени до завершения HTTP, чтобы время подтянулось перед сном Wi-Fi */
+    for (int k = 0; k < 15 && !time_is_valid(); k++) vTaskDelay(pdMS_TO_TICKS(100));
+
+    char *resp = heap_caps_calloc(1, 4096, MALLOC_CAP_SPIRAM);
+    if (resp) {
+        char url[288];
+        int code = 0;
+        snprintf(url, sizeof url,
+            "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f"
+            "&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m"
+            "&wind_speed_unit=ms&timezone=GMT", s_lat, s_lon);
+        int n = http_fetch(url, true, resp, 4096, &code);
+        bool ok = (code == 200 && n > 0 && parse_open_meteo(resp, n));
+        if (!ok) {
+            snprintf(url, sizeof url,
+                "http://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f"
+                "&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m"
+                "&wind_speed_unit=ms&timezone=GMT", s_lat, s_lon);
+            n = http_fetch(url, false, resp, 4096, &code);
+            ok = (code == 200 && n > 0 && parse_open_meteo(resp, n));
+        }
+        if (!ok) {
+            if (code > 0 && code != 200) snprintf(s_err, sizeof s_err, "HTTP %d", code);
+            else snprintf(s_err, sizeof s_err, "Ошибка погоды");
+            ESP_LOGW(TAG, "Weather fetch failed: http=%d bytes=%d", code, n);
+        }
+        free(resp);
+    } else {
+        snprintf(s_err, sizeof s_err, "Мало памяти");
+    }
+
+    /* Ждём ещё немного SNTP, если время всё ещё невалидно */
+    for (int k = 0; k < 15 && !time_is_valid(); k++) vTaskDelay(pdMS_TO_TICKS(100));
+
+    wifi_mgr_release();
+    s_busy = false;
+    vTaskDelete(NULL);
+}
+
+void weather_net_fetch_async(void)
+{
+    if (s_busy) return;
+    s_busy = true;
+    if (xTaskCreatePinnedToCore(fetch_task, "weather", 6144, NULL, 4, NULL, 1) != pdPASS) s_busy = false;
+}
+
+bool weather_net_busy(void) { return s_busy; }
+const char *weather_net_err(void) { return s_err; }
+void weather_request_refresh(void) { weather_net_fetch_async(); }
