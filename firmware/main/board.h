@@ -33,7 +33,7 @@ bool time_is_valid(void);
 typedef enum { PM_ACTIVE = 0, PM_DIMMED, PM_SLEEP, PM_ECO, PM_CRITICAL } pm_mode_t;
 void      power_mgr_init(void);
 void      power_mgr_keep_pins(void);
-void      power_mgr_update(int display_level, int bat_pct, bool charging, bool usb);
+void      power_mgr_update(int display_level, int bat_pct, int bat_mv, bool charging, bool usb);
 void      power_mgr_boost(uint32_t ms);
 void      power_mgr_set_imu_fast(bool fast);
 void      power_mgr_set_eco(bool on);
@@ -43,6 +43,7 @@ int       power_mgr_effective_bright(int user_pct, int display_level);
 uint32_t  power_mgr_imu_period_ms(void);
 uint32_t  power_mgr_lvgl_cap_ms(void);
 void      power_mgr_enter_deep_sleep(void);
+void      panel_request_shutdown(void); /* потокобезопасно погасить CO5300 через panel_task */
 
 /* On-demand Wi-Fi + SNTP + сканер сетей для вкладки Wi-Fi */
 typedef struct {
@@ -68,6 +69,11 @@ uint32_t wifi_mgr_scan_seq(void);
 int  wifi_mgr_scan_results(wifi_scan_ap_t *out, int max_n);
 void wifi_mgr_get_ip(char *buf, size_t n);
 const char *wifi_mgr_last_err(void);
+
+/* Потокобезопасное применение настроек кодека: I2C только под мьютексом и только когда
+   esp_codec_dev_open() уже выполнен (устраняет гонку I2C между задачами audio/mic/AI). */
+void    audio_hw_apply_mic(bool on);
+void    audio_hw_apply_spk(bool on, uint8_t vol);
 
 /* Глобальное вкл/выкл микрофона (ES7210) и звука (ES8311) */
 void    audio_ctrl_init(void);

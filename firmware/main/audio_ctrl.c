@@ -43,7 +43,7 @@ void audio_ctrl_init(void)
 void audio_ctrl_set_mic(bool on)
 {
     s_mic_on = on;
-    if (g_mic_dev) esp_codec_dev_set_in_mute(g_mic_dev, !on);
+    audio_hw_apply_mic(on); /* I2C ES7210 — только под мьютексом и при открытом кодеке */
     if (!on) mic_stop();
     save_nvs();
     ESP_LOGI(TAG, "MIC -> %s", on ? "ON" : "MUTED");
@@ -52,7 +52,7 @@ void audio_ctrl_set_mic(bool on)
 void audio_ctrl_set_spk(bool on)
 {
     s_spk_on = on;
-    if (g_spk_dev) esp_codec_dev_set_out_mute(g_spk_dev, !on);
+    audio_hw_apply_spk(on, s_vol); /* I2C ES8311 — только под мьютексом и при открытом кодеке */
     voice_set_volume(on ? (s_vol / 100.0f) : 0.0f);
     save_nvs();
     ESP_LOGI(TAG, "SPK -> %s", on ? "ON" : "MUTED");
@@ -62,7 +62,7 @@ void audio_ctrl_set_vol(uint8_t pct)
 {
     if (pct > 100) pct = 100;
     s_vol = pct;
-    if (g_spk_dev && s_spk_on) esp_codec_dev_set_out_vol(g_spk_dev, pct);
+    audio_hw_apply_spk(s_spk_on, s_vol); /* громкость ES8311 — тоже под мьютексом */
     if (s_spk_on) voice_set_volume(pct / 100.0f);
     save_nvs();
 }

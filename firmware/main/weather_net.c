@@ -166,18 +166,20 @@ static void fetch_task(void *arg)
     if (resp) {
         char url[288];
         int code = 0;
+        /* Сначала лёгкий HTTP: не поднимаем mbedTLS + crt_bundle (~45 КБ внутренней SRAM,
+           втрое дольше). HTTPS — резервный путь, только если HTTP недоступен. */
         snprintf(url, sizeof url,
-            "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f"
+            "http://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f"
             "&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m"
             "&wind_speed_unit=ms&timezone=GMT", s_lat, s_lon);
-        int n = http_fetch(url, true, resp, 4096, &code);
+        int n = http_fetch(url, false, resp, 4096, &code);
         bool ok = (code == 200 && n > 0 && parse_open_meteo(resp, n));
         if (!ok) {
             snprintf(url, sizeof url,
-                "http://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f"
+                "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f"
                 "&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m"
                 "&wind_speed_unit=ms&timezone=GMT", s_lat, s_lon);
-            n = http_fetch(url, false, resp, 4096, &code);
+            n = http_fetch(url, true, resp, 4096, &code);
             ok = (code == 200 && n > 0 && parse_open_meteo(resp, n));
         }
         if (!ok) {
@@ -202,7 +204,8 @@ void weather_net_fetch_async(void)
 {
     if (s_busy) return;
     s_busy = true;
-    if (xTaskCreatePinnedToCore(fetch_task, "weather", 6144, NULL, 4, NULL, 1) != pdPASS) s_busy = false;
+    /* 9216 байт: TLS handshake mbedTLS + esp_crt_bundle + cJSON не влезали в 6144 и роняли задачу */
+    if (xTaskCreatePinnedToCore(fetch_task, "weather", 9216, NULL, 4, NULL, 1) != pdPASS) s_busy = false;
 }
 
 bool weather_net_busy(void) { return s_busy; }

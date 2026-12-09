@@ -123,24 +123,32 @@ static bool call_deepseek_https(const char *prompt, char *reply, size_t rlen)
         if (esp_http_client_open(cli, (int)strlen(body)) == ESP_OK) {
             esp_http_client_write(cli, body, (int)strlen(body));
             esp_http_client_fetch_headers(cli);
+            int code = esp_http_client_get_status_code(cli);
             int total = 0, r;
-            while ((r = esp_http_client_read(cli, resp + total, 8191 - total)) > 0) total += r;
+            while (total < 8191 && (r = esp_http_client_read(cli, resp + total, 8191 - total)) > 0) total += r;
             resp[total] = 0;
-            cJSON *j  = cJSON_Parse(resp);
-            cJSON *ch = j ? cJSON_GetObjectItem(j, "choices") : NULL;
-            cJSON *c0 = cJSON_IsArray(ch) ? cJSON_GetArrayItem(ch, 0) : NULL;
-            cJSON *mg = c0 ? cJSON_GetObjectItem(c0, "message") : NULL;
-            const char *txt = mg ? cJSON_GetStringValue(cJSON_GetObjectItem(mg, "content")) : NULL;
-            if (txt && txt[0]) {
-                snprintf(reply, rlen, "%s", txt);
-                hist_push("user", prompt);
-                hist_push("assistant", reply);
-                ok = true;
+            if (code != 200) {
+                /* HTTP-код виден прямо на экране часов: 401 — неверный ключ,
+                   402 — нет баланса, 429 — лимит запросов. */
+                ESP_LOGW(TAG, "DeepSeek HTTP %d: %.180s", code, resp);
+                snprintf(reply, rlen, "DeepSeek HTTP %d", code);
             } else {
-                ESP_LOGW(TAG, "DeepSeek raw: %.180s", resp);
-                snprintf(reply, rlen, "Ошибка ответа DeepSeek");
+                cJSON *j  = cJSON_Parse(resp);
+                cJSON *ch = j ? cJSON_GetObjectItem(j, "choices") : NULL;
+                cJSON *c0 = cJSON_IsArray(ch) ? cJSON_GetArrayItem(ch, 0) : NULL;
+                cJSON *mg = c0 ? cJSON_GetObjectItem(c0, "message") : NULL;
+                const char *txt = mg ? cJSON_GetStringValue(cJSON_GetObjectItem(mg, "content")) : NULL;
+                if (txt && txt[0]) {
+                    snprintf(reply, rlen, "%s", txt);
+                    hist_push("user", prompt);
+                    hist_push("assistant", reply);
+                    ok = true;
+                } else {
+                    ESP_LOGW(TAG, "DeepSeek raw: %.180s", resp);
+                    snprintf(reply, rlen, "Ошибка ответа DeepSeek");
+                }
+                cJSON_Delete(j);
             }
-            cJSON_Delete(j);
             esp_http_client_close(cli);
         } else snprintf(reply, rlen, "Нет связи с DeepSeek");
     }
@@ -212,8 +220,13 @@ static void ai_worker_task(void *arg)
             }
         }
         if (pcm && s_state == AI_ST_LISTENING && s_ws && esp_websocket_client_is_connected(s_ws) && audio_ctrl_mic_on()) {
-            if (audio_mic_read(pcm, CHUNK) > 0)
+            if (audio_mic_read(pcm, CHUNK) > 0) {
                 esp_websocket_client_send_bin(s_ws, (const char *)pcm, CHUNK * 2, pdMS_TO_TICKS(100));
+            } else {
+                /* Не крутимся в tight-loop при неудачном чтении PCM (кодек ещё не открыт,
+                   таймаут I2C): иначе Task WDT перезагрузит часы. */
+                vTaskDelay(pdMS_TO_TICKS(20));
+            }
             continue;
         }
         if (xQueueReceive(s_q_ask, qtxt, pdMS_TO_TICKS(40)) == pdTRUE) {
@@ -268,7 +281,8 @@ void ai_agent_open(void)
         s_state = AI_ST_CONNECTING;
         snprintf(s_text, sizeof s_text, "Подключение к\n%s...", ssid);
     }
-    if (xTaskCreatePinnedToCore(ai_worker_task, "ai_worker", 8192, NULL, 5, &s_worker, 1) != pdPASS) {
+    /* 10240 байт: DeepSeek HTTPS (mbedTLS + crt bundle + cJSON) требует больше 8 КБ стека */
+    if (xTaskCreatePinnedToCore(ai_worker_task, "ai_worker", 10240, NULL, 5, &s_worker, 1) != pdPASS) {
         s_open = false;
         s_state = AI_ST_ERROR;
         audio_set_ai_mode(false);

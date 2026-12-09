@@ -101,40 +101,90 @@ static void wifi_ev(void *arg, esp_event_base_t base, int32_t id, void *data)
     }
 }
 
-static void ensure_init_locked(void)
+/* Никаких ESP_ERROR_CHECK(): при ESP_ERR_NO_MEM на старте Wi-Fi нельзя уходить в abort()
+   и перезагружать часы. Возвращаем false и оставляем понятную ошибку в s_last_err. */
+static bool ensure_init_locked(void)
 {
-    if (s_inited) return;
-    ESP_ERROR_CHECK(esp_netif_init());
-    esp_err_t e = esp_event_loop_create_default();
-    if (e != ESP_OK && e != ESP_ERR_INVALID_STATE) ESP_ERROR_CHECK(e);
-    s_netif = esp_netif_create_default_wifi_sta();
+    if (s_inited) return true;
+
+    esp_err_t e = esp_netif_init();
+    if (e != ESP_OK && e != ESP_ERR_INVALID_STATE) {
+        snprintf(s_last_err, sizeof s_last_err, "netif: %s", esp_err_to_name(e));
+        ESP_LOGE(TAG, "esp_netif_init failed: %s", esp_err_to_name(e));
+        return false;
+    }
+    e = esp_event_loop_create_default();
+    if (e != ESP_OK && e != ESP_ERR_INVALID_STATE) {
+        snprintf(s_last_err, sizeof s_last_err, "event loop: %s", esp_err_to_name(e));
+        ESP_LOGE(TAG, "esp_event_loop_create_default failed: %s", esp_err_to_name(e));
+        return false;
+    }
+    if (!s_netif) {
+        s_netif = esp_netif_create_default_wifi_sta();
+        if (!s_netif) {
+            snprintf(s_last_err, sizeof s_last_err, "Нет netif для Wi-Fi");
+            ESP_LOGE(TAG, "esp_netif_create_default_wifi_sta failed");
+            return false;
+        }
+    }
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
-    ESP_ERROR_CHECK(esp_wifi_init(&cfg));
-    esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_ev, NULL);
-    esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_ev, NULL);
+    e = esp_wifi_init(&cfg);
+    if (e != ESP_OK) {
+        snprintf(s_last_err, sizeof s_last_err, "wifi init: %s", esp_err_to_name(e));
+        ESP_LOGE(TAG, "esp_wifi_init failed: %s (ESP_ERR_NO_MEM — не хватило внутренней RAM)", esp_err_to_name(e));
+        return false;
+    }
+    e = esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_ev, NULL);
+    if (e != ESP_OK) {
+        snprintf(s_last_err, sizeof s_last_err, "wifi events: %s", esp_err_to_name(e));
+        ESP_LOGE(TAG, "wifi event handler register failed: %s", esp_err_to_name(e));
+        return false;
+    }
+    e = esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_ev, NULL);
+    if (e != ESP_OK) {
+        snprintf(s_last_err, sizeof s_last_err, "ip events: %s", esp_err_to_name(e));
+        ESP_LOGE(TAG, "ip event handler register failed: %s", esp_err_to_name(e));
+        return false;
+    }
     s_inited = true;
+    return true;
 }
 
 static void apply_config_and_start_locked(bool need_connect)
 {
-    ensure_init_locked();
+    if (!ensure_init_locked()) return; /* нет памяти — нет Wi-Fi, но и нет abort()/reboot */
     if (!s_started) {
-        esp_wifi_set_mode(WIFI_MODE_STA);
+        esp_err_t e = esp_wifi_set_mode(WIFI_MODE_STA);
+        if (e != ESP_OK) {
+            snprintf(s_last_err, sizeof s_last_err, "wifi mode: %s", esp_err_to_name(e));
+            ESP_LOGE(TAG, "esp_wifi_set_mode failed: %s", esp_err_to_name(e));
+            return;
+        }
         wifi_config_t wc = {0};
         size_t slen = strnlen(s_ssid, sizeof(wc.sta.ssid));
         size_t plen = strnlen(s_pass, sizeof(wc.sta.password));
         memcpy(wc.sta.ssid, s_ssid, slen);
         memcpy(wc.sta.password, s_pass, plen);
         wc.sta.threshold.authmode = plen ? WIFI_AUTH_WPA_WPA2_PSK : WIFI_AUTH_OPEN;
-        esp_wifi_set_config(WIFI_IF_STA, &wc);
-        esp_wifi_start();
+        e = esp_wifi_set_config(WIFI_IF_STA, &wc);
+        if (e != ESP_OK) {
+            snprintf(s_last_err, sizeof s_last_err, "wifi config: %s", esp_err_to_name(e));
+            ESP_LOGE(TAG, "esp_wifi_set_config failed: %s", esp_err_to_name(e));
+            return;
+        }
+        e = esp_wifi_start();
+        if (e != ESP_OK) {
+            snprintf(s_last_err, sizeof s_last_err, "wifi start: %s", esp_err_to_name(e));
+            ESP_LOGE(TAG, "esp_wifi_start failed: %s", esp_err_to_name(e));
+            return; /* s_started остаётся false, попытка повторится позже */
+        }
         esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
         s_started = true;
     }
     if (need_connect && !s_connected && s_ssid[0] && !s_connecting) {
         s_retries = 0;
         s_connecting = true;
-        esp_wifi_connect();
+        if (esp_wifi_connect() != ESP_OK) s_connecting = false;
     }
 }
 

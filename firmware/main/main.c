@@ -167,6 +167,14 @@ static float render_ms, refr_ms, refr_worst;
 static const char *refr_worst_on = "";
 static volatile int panel_want = 100, panel_lit = 100;
 
+void panel_request_shutdown(void)
+{
+    /* Гашение панели можно запросить из любой задачи, но реальные QSPI-команды
+       отправит только panel_task, владеющий lcd_io/CO5300. */
+    panel_want = 0;
+    bright_changed = true;
+}
+
 static esp_err_t qmi_write(uint8_t reg, uint8_t val)
 {
     uint8_t buf[2] = {reg, val};
@@ -313,9 +321,8 @@ static bool pmu_pwr_pressed(void)
     return true;
 }
 
-/* Forward declarations for panel shutdown on critical battery */
+/* Панель: lcd_io/lcd_panel трогает только panel_task (и display_start до его создания) */
 static esp_lcd_panel_handle_t lcd_panel;
-static void brightness(int percent);
 
 static void sensors_task(void *arg)
 {
@@ -361,12 +368,12 @@ static void sensors_task(void *arg)
         ui_unlock();
         boot_prev = boot;
 
-        power_mgr_update(panel_want, bat.pct, bat.charging, bat.usb);
+        power_mgr_update(panel_want, bat.pct, bat.mv, bat.charging, bat.usb);
         if (power_mgr_mode() == PM_CRITICAL) {
+            /* QSPI/lcd_io принадлежат panel_task: сами панель не трогаем, только просим погасить
+               и ждём, пока panel_task это сделает (его цикл просыпается не реже 50 мс). */
             panel_want = 0;
-            brightness(0);
-            esp_lcd_panel_disp_on_off(lcd_panel, false);
-            vTaskDelay(pdMS_TO_TICKS(50));
+            vTaskDelay(pdMS_TO_TICKS(150));
             power_mgr_enter_deep_sleep();
         }
 
@@ -484,6 +491,29 @@ int audio_spk_write(const int16_t *pcm, size_t bytes)
     }
     xSemaphoreGive(s_spk_mtx);
     return rc;
+}
+
+/* Потокобезопасное управление кодеком для audio_ctrl.c: I2C ES7210/ES8311
+   трогается только под соответствующим мьютексом и только когда кодек открыт. */
+void audio_hw_apply_mic(bool on)
+{
+    if (!g_mic_dev || !s_mic_mtx) return;
+    if (xSemaphoreTake(s_mic_mtx, pdMS_TO_TICKS(50)) == pdTRUE) {
+        if (s_mic_open) esp_codec_dev_set_in_mute(g_mic_dev, !on);
+        xSemaphoreGive(s_mic_mtx);
+    }
+}
+
+void audio_hw_apply_spk(bool on, uint8_t vol)
+{
+    if (!g_spk_dev || !s_spk_mtx) return;
+    if (xSemaphoreTake(s_spk_mtx, pdMS_TO_TICKS(50)) == pdTRUE) {
+        if (s_spk_open) {
+            esp_codec_dev_set_out_mute(g_spk_dev, !on);
+            if (on) esp_codec_dev_set_out_vol(g_spk_dev, vol);
+        }
+        xSemaphoreGive(s_spk_mtx);
+    }
 }
 
 static void mic_task(void *arg)
@@ -647,6 +677,13 @@ static void panel_task(void *arg)
             ESP_LOGI(TAG, "screen %s (bright=%d%%)", !panel_lit ? "off" : panel_lit < 100 ? "dimmed" : "on", eff);
         }
         if (!req) continue;
+        if (!panel_lit) {
+            /* Панель погашена: нельзя слать rows_out() на выключенный CO5300 —
+               QSPI-команды на тёмную панель дают сбой/артефакты. Кадр просто отпускаем. */
+            lv_display_flush_ready(disp_flushing);
+            xSemaphoreGive(flushed);
+            continue;
+        }
         int64_t t0 = esp_timer_get_time();
         xSemaphoreTake(te_sem, 0);
         xSemaphoreTake(te_sem, pdMS_TO_TICKS(25));
@@ -773,6 +810,14 @@ static void refr_cb(lv_event_t *e)
     }
 }
 
+/* Отложенный одноразовый запрос погоды: на 0-й секунде пики тока/памяти от Wi-Fi +
+   экран + NimBLE недопустимы, поэтому уходим на 6 секунд вперёд. */
+static void weather_boot_cb(void *arg)
+{
+    (void)arg;
+    weather_net_fetch_async();
+}
+
 void app_main(void)
 {
     esp_err_t err = nvs_flash_init();
@@ -787,7 +832,9 @@ void app_main(void)
     ai_agent_init();
 
     lv_display_t *disp = display_start();
-    brightness(power_mgr_effective_bright(bright, panel_lit));
+    /* Яркость применяет только panel_task (владелец lcd_io): просим обновить её там,
+       не дёргая QSPI-команды панели прямо из app_main. */
+    bright_changed = true;
     power_mgr_keep_pins();
     i2c_scan(bsp_i2c_get_handle());
 
@@ -823,5 +870,13 @@ void app_main(void)
 
     char ssid[33] = {0}, pass[65] = {0};
     wifi_mgr_get_creds(ssid, sizeof ssid, pass, sizeof pass);
-    if (ssid[0]) weather_net_fetch_async(); /* подтянет время (SNTP) и погоду при наличии сохранённого Wi-Fi, затем погасит радио */
+    if (ssid[0]) {
+        /* Одноразовый таймер на 6 с: экран, AXP2101 и NimBLE успевают стабилизироваться,
+           и только потом поднимаем Wi-Fi + запрос погоды (затем радио гаснет). */
+        const esp_timer_create_args_t targs = {.callback = weather_boot_cb, .name = "weather_boot"};
+        esp_timer_handle_t t = NULL;
+        if (esp_timer_create(&targs, &t) == ESP_OK) {
+            if (esp_timer_start_once(t, 6000000LL) != ESP_OK) esp_timer_delete(t);
+        }
+    }
 }

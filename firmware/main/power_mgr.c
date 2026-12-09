@@ -17,10 +17,12 @@ static const char *TAG = "power_mgr";
 #define ECO_MAX_BRIGHT  55
 
 static esp_pm_lock_handle_t s_lock_cpu = NULL;
+static esp_pm_lock_handle_t s_lock_apb = NULL;
 static esp_pm_lock_handle_t s_lock_awake = NULL;
 static SemaphoreHandle_t    s_pm_mtx = NULL;
 
 static bool      s_cpu_held = false;
+static bool      s_apb_held = false;
 static bool      s_awake_held = false;
 static bool      s_eco_user = false;
 static bool      s_eco_auto = false;
@@ -28,14 +30,18 @@ static bool      s_imu_fast = false;
 static bool      s_ble_quiet_state = false;
 static bool      s_ble_lp_state = false;
 static int64_t   s_boost_until_us = 0;
+static int64_t   s_crit_since_us = 0;
 static pm_mode_t s_mode = PM_ACTIVE;
 
 static void sync_locks_locked(bool lit)
 {
     bool boosting = (esp_timer_get_time() < s_boost_until_us);
     bool want_awake = lit;
+    /* APB 80 МГц нужен постоянно, пока горит экран: QSPI CO5300 на 80 МГц не терпит
+       переключений частоты APB от DFS (иначе — артефакты/мигание панели). */
+    bool want_apb = lit;
     /* 240 MHz форсируем только при касании/анимации или в активных играх с IMU.
-       В остальное время экранного простоя DFS сам опускает CPU к 80 МГц, снижая нагрев. */
+       В остальное время DFS сам опускает CPU к 80 МГц, снижая нагрев. */
     bool want_cpu = lit && (boosting || s_imu_fast);
 
     if (want_cpu != s_cpu_held && s_lock_cpu) {
@@ -43,11 +49,16 @@ static void sync_locks_locked(bool lit)
         else esp_pm_lock_release(s_lock_cpu);
         s_cpu_held = want_cpu;
     }
+    if (want_apb != s_apb_held && s_lock_apb) {
+        if (want_apb) esp_pm_lock_acquire(s_lock_apb);
+        else esp_pm_lock_release(s_lock_apb);
+        s_apb_held = want_apb;
+    }
     if (want_awake != s_awake_held && s_lock_awake) {
         if (want_awake) esp_pm_lock_acquire(s_lock_awake);
         else esp_pm_lock_release(s_lock_awake);
         s_awake_held = want_awake;
-        ESP_LOGI(TAG, "PM mode -> %d (awake=%d)", (int)s_mode, want_awake);
+        ESP_LOGI(TAG, "PM mode -> %d (awake=%d apb=%d)", (int)s_mode, want_awake, want_apb);
     }
 }
 
@@ -63,7 +74,9 @@ void power_mgr_init(void)
     if (e != ESP_OK) ESP_LOGW(TAG, "esp_pm_configure: %s", esp_err_to_name(e));
 
     esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "pw_cpu", &s_lock_cpu);
+    esp_pm_lock_create(ESP_PM_APB_FREQ_MAX, 0, "pw_apb", &s_lock_apb);
     esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "pw_awake", &s_lock_awake);
+    if (!s_lock_apb) ESP_LOGW(TAG, "no APB lock: QSPI 80 MHz may glitch under DFS");
     s_boost_until_us = esp_timer_get_time() + 1500000LL;
     sync_locks_locked(true);
 
@@ -148,17 +161,40 @@ void power_mgr_enter_deep_sleep(void)
     esp_deep_sleep_start();
 }
 
-void power_mgr_update(int display_level, int bat_pct, bool charging, bool usb)
+void power_mgr_update(int display_level, int bat_pct, int bat_mv, bool charging, bool usb)
 {
-    if (charging || usb) s_eco_auto = false;
-    else if (bat_pct >= 0) {
-        if (bat_pct <= ECO_AUTO_PCT) s_eco_auto = true;
+    int64_t now = esp_timer_get_time();
+    /* Непрогретый топливомер AXP2101 сразу после старта может отдавать 0 %/0 мВ.
+       Нормальное напряжение (>= 3.45 В) означает: это НЕ критический разряд. */
+    bool voltage_ok = (bat_mv >= 3450);
+
+    if (charging || usb) {
+        s_eco_auto = false;
+        s_crit_since_us = 0;
+    } else if (bat_pct >= 0) {
+        /* ECO включаем только по правдоподобному чтению: непрогретый AXP2101 отдаёт
+           0 % при 0 мВ. Выключаем ECO всегда, когда заряд восстановился, иначе флаг
+           залипал бы навсегда (при voltage_ok >= 3450 мВ условие снятия не выполнялось). */
+        if (bat_pct <= ECO_AUTO_PCT && bat_mv != 0) s_eco_auto = true;
         else if (bat_pct >= ECO_AUTO_PCT + 5) s_eco_auto = false;
     }
 
-    if (bat_pct >= 0 && bat_pct <= CRIT_BAT_PCT && !charging && !usb) {
-        s_mode = PM_CRITICAL;
-        return;
+    /* Защита от ложного PM_CRITICAL -> Deep Sleep:
+       первые 15 с после старта игнорируем, затем требуем 10 с непрерывного
+       критического состояния (проценты AXP2101 обновляются медленно).
+       Напряжение >= 3.45 В — непрогретый топливомер AXP2101, это НЕ критический разряд. */
+    bool crit_now = (now > 15000000LL) && !charging && !usb &&
+                    (bat_pct >= 0 && bat_pct <= CRIT_BAT_PCT) && !voltage_ok &&
+                    (bat_mv == 0 || bat_mv < 3420);
+    if (crit_now) {
+        if (s_crit_since_us == 0) s_crit_since_us = now;
+        if (now - s_crit_since_us >= 10000000LL) {
+            ESP_LOGW(TAG, "battery critical 10 s (%d%%, %d mV) -> PM_CRITICAL", bat_pct, bat_mv);
+            s_mode = PM_CRITICAL;
+            return;
+        }
+    } else {
+        s_crit_since_us = 0;
     }
 
     bool lit = (display_level > 0);

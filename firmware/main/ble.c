@@ -348,6 +348,21 @@ static int gatt_dbg_cb(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt
     (void)attr; (void)arg;
     if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
         if (s_dbg_conn != conn) { s_dbg_conn = conn; s_dbg_since = esp_timer_get_time(); }
+        if (conn == s_phone_conn) {
+            /* Подключилась веб-панель через debug GATT, а не Android-телефон:
+               освобождаем слот телефона, останавливаем CTS-опрос и снимаем
+               флаг Android-связи, чтобы браузер не считался телефоном. */
+            ble_npl_callout_stop(&s_cts_timer);
+            s_cts.active = false;
+            s_cts.conn = BLE_HS_CONN_HANDLE_NONE;
+            s_cts.got_cts = false;
+            s_phone_conn = BLE_HS_CONN_HANDLE_NONE;
+            s_and_sub = false;
+            ui_lock();
+            phone_link(PHONE_OFF, 0); /* гасим "телефон онлайн" в UI: DISCONNECT уже не совпадёт */
+            watch_notify_android_link(false);
+            ui_unlock();
+        }
         static char line[220];
         static int llen = 0;
         uint8_t d[200];
@@ -481,8 +496,10 @@ static int gap_event(struct ble_gap_event *e, void *arg)
                 s_cts.active = false;
                 ui_lock(); phone_link(PHONE_ON, 0); watch_notify_android_link(true); ui_unlock();
                 ble_gattc_exchange_mtu(s_phone_conn, NULL, NULL);
-                ble_gap_security_initiate(s_phone_conn);
-                /* Фолбэк: если телефон не использует шифрование для CTS, опрашиваем через 1.2 с */
+                /* НЕ форсируем pairing через ble_gap_security_initiate(): это рвёт Web Bluetooth
+                   и часть Android-приложений. Android сам инициирует шифрование при доступе к HID
+                   (характеристики с BLE_GATT_CHR_F_READ_ENC) — тогда придёт BLE_GAP_EVENT_ENC_CHANGE.
+                   Фолбэк: если телефон не использует шифрование для CTS, опрашиваем через 1.2 с. */
                 ble_npl_callout_reset(&s_cts_timer, ble_npl_time_ms_to_ticks32(1200));
                 advertise();
             }
@@ -630,12 +647,20 @@ void ble_debug_send(const char *s, int n)
     if (c == BLE_HS_CONN_HANDLE_NONE || !s || n <= 0) return;
     int mtu = ble_att_mtu(c) - 3;
     if (mtu < 20) mtu = 20;
+    int tries = 0;
     for (int at = 0; at < n;) {
         int k = n - at < mtu ? n - at : mtu;
         struct os_mbuf *om = ble_hs_mbuf_from_flat(s + at, (uint16_t)k);
         int rc = om ? ble_gatts_notify_custom(c, h_dbg_tx, om) : BLE_HS_ENOMEM;
-        if (rc == BLE_HS_ENOMEM || rc == BLE_HS_EBUSY) { vTaskDelay(pdMS_TO_TICKS(5)); continue; }
+        if (rc == BLE_HS_ENOMEM || rc == BLE_HS_EBUSY) {
+            /* Ограниченные повторы: debug_task не должен зависнуть навсегда, если у хоста
+               кончились mbuf или notify временно занят. */
+            if (++tries >= 20) return;
+            vTaskDelay(pdMS_TO_TICKS(5));
+            continue;
+        }
         if (rc) return;
+        tries = 0;
         at += k;
     }
 }

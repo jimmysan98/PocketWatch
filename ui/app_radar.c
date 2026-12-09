@@ -77,7 +77,7 @@ static void radar_scan_task(void *arg)
     if (!s_run) { s_task = NULL; vTaskDelete(NULL); return; }
     wifi_mgr_acquire(false);
     wifi_ap_record_t *recs = heap_caps_malloc(sizeof(wifi_ap_record_t) * RADAR_MAX_APS, MALLOC_CAP_SPIRAM);
-    if (!recs) { s_task = NULL; vTaskDelete(NULL); return; }
+    if (!recs) { wifi_mgr_release(); s_task = NULL; vTaskDelete(NULL); return; }
     wifi_scan_config_t cfg = {.show_hidden = true, .scan_type = WIFI_SCAN_TYPE_ACTIVE};
 
     while (s_run) {
@@ -163,6 +163,9 @@ static void on_reset_btn(lv_event_t *e) { (void)e; radar_reset(); }
 void app_radar_open(lv_obj_t *scr)
 {
     if (!s_mtx) s_mtx = xSemaphoreCreateMutex();
+    /* Предыдущая задача сканера могла ещё завершаться: ждём до 300 мс,
+       чтобы не создать дублирующий "wifi_radar" и не перетереть TaskHandle. */
+    for (int i = 0; i < 12 && s_task; i++) vTaskDelay(pdMS_TO_TICKS(25));
     memset(s_aps, 0, sizeof s_aps);
     s_scans = s_alerts = s_aff_cnt = 0; s_run = true;
 
@@ -222,14 +225,19 @@ void app_radar_open(lv_obj_t *scr)
     lv_obj_center(bl);
 
     s_tmr = lv_timer_create(radar_tick, 50, NULL);
-    xTaskCreatePinnedToCore(radar_scan_task, "wifi_radar", 6144, NULL, 4, &s_task, 1);
+    /* Повторно ждём выхода старой задачи непосредственно перед созданием: за время
+       отрисовки экрана она могла завершиться — тогда создаём новую, иначе не дублируем. */
+    for (int i = 0; i < 12 && s_task; i++) vTaskDelay(pdMS_TO_TICKS(25));
+    if (!s_task) {
+        if (xTaskCreatePinnedToCore(radar_scan_task, "wifi_radar", 6144, NULL, 4, &s_task, 1) != pdPASS) s_task = NULL;
+    }
 }
 
 void app_radar_close(void)
 {
     s_run = false;
     if (s_tmr) lv_timer_delete(s_tmr), s_tmr = NULL;
-    esp_wifi_scan_stop();
+    if (wifi_mgr_is_started()) esp_wifi_scan_stop();
     if (s_task) xTaskNotifyGive(s_task);
     for (int i = 0; i < 40 && s_task; i++) vTaskDelay(pdMS_TO_TICKS(25));
 }
