@@ -66,6 +66,16 @@ static struct {
 } s_cts = {.conn = BLE_HS_CONN_HANDLE_NONE};
 static struct ble_npl_callout s_cts_timer;
 
+/* Склейка фрагментов Android-команд: BLE MTU бывает 20..512 байт, поэтому JSON-команда
+   запросто приходит 2-3 кусками — без склейки time/weather через раз не доходили. */
+static char s_and_rx[769];
+static int  s_and_len = 0;
+static int64_t s_and_last_us = 0;
+
+/* Последнее локальное время из CTS (для пересчёта UTC при позднем обновлении tz) */
+static int64_t s_last_cts_local = 0;
+static int64_t s_last_cts_local_us = 0;
+
 static void advertise(void);
 
 static int64_t civil_to_unix(int y, int m, int d, int hh, int mm, int ss)
@@ -85,7 +95,10 @@ static bool apply_cts_payload(const uint8_t *v, uint16_t n, const char *src)
     int yr = v[0] | (v[1] << 8);
     int mo = v[2], md = v[3], hh = v[4], mm = v[5], ss = v[6];
     if (yr < 2025 || yr > 2099 || mo < 1 || mo > 12 || md < 1 || md > 31 || hh > 23 || mm > 59 || ss > 59) return false;
-    int64_t utc = civil_to_unix(yr, mo, md, hh, mm, ss) - (int64_t)tz_min * 60LL;
+    int64_t local_s = civil_to_unix(yr, mo, md, hh, mm, ss);
+    s_last_cts_local = local_s;
+    s_last_cts_local_us = esp_timer_get_time();
+    int64_t utc = local_s - (int64_t)tz_min * 60LL;
     if (utc < 1735689600LL) return false;
     time_set_unix(utc);
     ui_lock(); shell_time(utc, tz_min); ui_unlock();
@@ -95,6 +108,7 @@ static bool apply_cts_payload(const uint8_t *v, uint16_t n, const char *src)
 }
 
 bool ble_android_connected(void) { return s_phone_conn != BLE_HS_CONN_HANDLE_NONE; }
+bool ble_android_subscribed(void) { return s_phone_conn != BLE_HS_CONN_HANDLE_NONE && s_and_sub; }
 
 void ble_android_send_json(const char *json)
 {
@@ -111,6 +125,8 @@ void ble_request_phone_time(void)
 void ble_set_low_power(bool low_power)
 {
     if (s_phone_conn == BLE_HS_CONN_HANDLE_NONE) return;
+    /* Не дёргаем параметры соединения первые 5 с после коннекта: рвёт MTU/CTS-согласование */
+    if (s_conn_since && esp_timer_get_time() - s_conn_since < 5000000LL) return;
     struct ble_gap_upd_params p = low_power
         ? (struct ble_gap_upd_params){.itvl_min = 80, .itvl_max = 160, .latency = 4, .supervision_timeout = 600}
         : (struct ble_gap_upd_params){.itvl_min = 12, .itvl_max = 24,  .latency = 0, .supervision_timeout = 400};
@@ -227,6 +243,9 @@ static void cts_step(void)
 static void cts_start_discovery(uint16_t conn)
 {
     if (conn == BLE_HS_CONN_HANDLE_NONE) return;
+    /* Если discovery уже идёт по этому же соединению — не сбрасываем step посреди
+       последовательности (иначе ENC_CHANGE и таймер CTS «столкнутся»). */
+    if (s_cts.active && s_cts.conn == conn) return;
     s_cts.conn = conn;
     s_cts.step = 0;
     s_cts.active = true;
@@ -332,13 +351,61 @@ static void on_phone_cmd(int cmd, uint32_t uid)
 static int gatt_and_cb(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *ctxt, void *arg)
 {
     (void)attr; (void)arg;
-    if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
-        uint16_t len = OS_MBUF_PKTLEN(ctxt->om);
-        if (!len || len > 768) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
-        static char rx[769]; uint16_t out = 0;
-        ble_hs_mbuf_to_flat(ctxt->om, rx, len, &out);
-        rx[out] = 0; s_phone_conn = conn;
-        handle_android_json(rx, out);
+    if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR) return 0;
+
+    if (s_phone_conn != conn) {
+        s_phone_conn = conn;
+        s_conn_since = esp_timer_get_time();
+        s_and_sub = false;
+        s_cts.retries = 0;
+        s_cts.got_cts = false;
+        s_cts.active = false;
+        ui_lock(); phone_link(PHONE_ON, 0); watch_notify_android_link(true); ui_unlock();
+    }
+    int64_t now = esp_timer_get_time();
+    if (s_and_len > 0 && now - s_and_last_us > 1500000LL) s_and_len = 0; /* сброс битого хвоста 1.5 с */
+    s_and_last_us = now;
+
+    uint16_t len = (uint16_t)OS_MBUF_PKTLEN(ctxt->om);
+    if (!len || len > 512) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+    uint8_t tmp[512];
+    uint16_t out = 0;
+    ble_hs_mbuf_to_flat(ctxt->om, tmp, len, &out);
+
+    /* 1) Склеиваем фрагменты до '\n' (Web Bluetooth шлёт команды по 20 байт) */
+    for (int i = 0; i < out; i++) {
+        char c = (char)tmp[i];
+        if (c == '\r') continue;
+        if (c == '\n') {
+            if (s_and_len > 0) {
+                s_and_rx[s_and_len] = 0;
+                handle_android_json(s_and_rx, (size_t)s_and_len);
+                s_and_len = 0;
+            }
+            continue;
+        }
+        if (s_and_len < (int)sizeof(s_and_rx) - 1) s_and_rx[s_and_len++] = c;
+        else s_and_len = 0;
+    }
+    /* 2) Целый JSON-объект без завершающего '\n' разбираем сразу (Android BLE app) */
+    if (s_and_len >= 2 && s_and_rx[0] == '{') {
+        int depth = 0;
+        bool in_str = false, esc = false;
+        for (int i = 0; i < s_and_len; i++) {
+            char c = s_and_rx[i];
+            if (esc) { esc = false; continue; }
+            if (c == '\\' && in_str) { esc = true; continue; }
+            if (c == '"') { in_str = !in_str; continue; }
+            if (!in_str) {
+                if (c == '{') depth++;
+                else if (c == '}') depth--;
+            }
+        }
+        if (depth == 0 && !in_str) {
+            s_and_rx[s_and_len] = 0;
+            handle_android_json(s_and_rx, (size_t)s_and_len);
+            s_and_len = 0;
+        }
     }
     return 0;
 }
@@ -365,6 +432,11 @@ static int gatt_dbg_cb(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt
         }
         static char line[220];
         static int llen = 0;
+        static int64_t dbg_last_us = 0;
+        int64_t now = esp_timer_get_time();
+        /* Если чанк потерялся/пришёл с большой паузой — не портим следующую команду time... */
+        if (llen > 0 && now - dbg_last_us > 1500000LL) llen = 0;
+        dbg_last_us = now;
         uint8_t d[200];
         uint16_t n = 0;
         ble_hs_mbuf_to_flat(ctxt->om, d, sizeof d, &n);
@@ -386,8 +458,22 @@ static int gatt_cts_srv_cb(uint16_t conn, uint16_t attr, struct ble_gatt_access_
     if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
         uint8_t v[10] = {0}; uint16_t n = 0;
         ble_hs_mbuf_to_flat(ctxt->om, v, sizeof v, &n);
-        if (u == 0x2A2B && n >= 7) apply_cts_payload(v, n, "CTS write");
-        else if (u == 0x2A0F && n >= 2) tz_save(((int8_t)v[0] + (v[1] <= 8 ? v[1] : 0)) * 15);
+        if (u == 0x2A2B && n >= 7) {
+            apply_cts_payload(v, n, "CTS write");
+        } else if (u == 0x2A0F && n >= 2) {
+            int new_tz = ((int8_t)v[0] + (v[1] <= 8 ? v[1] : 0)) * 15;
+            tz_save(new_tz);
+            /* Телефон может прислать локацию сразу после времени: пересчитываем UTC,
+               иначе часы остаются в старом часовом поясе до следующей синхронизации. */
+            if (s_last_cts_local && esp_timer_get_time() - s_last_cts_local_us < 5000000LL) {
+                int64_t utc = s_last_cts_local - (int64_t)tz_min * 60LL;
+                if (utc >= 1735689600LL) {
+                    time_set_unix(utc);
+                    ui_lock(); shell_time(utc, tz_min); ui_unlock();
+                    ESP_LOGI(TAG, "CTS local time re-applied with new tz=%d", tz_min);
+                }
+            }
+        }
         return 0;
     }
     if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
@@ -487,26 +573,33 @@ static int gap_event(struct ble_gap_event *e, void *arg)
     case BLE_GAP_EVENT_CONNECT:
         s_adv = false;
         if (e->connect.status == 0) {
+            uint16_t c = e->connect.conn_handle;
+            s_and_len = 0; /* новый коннект: недособранный фрагмент прошлой сессии не клеим */
             if (s_phone_conn == BLE_HS_CONN_HANDLE_NONE) {
-                s_phone_conn = e->connect.conn_handle;
+                s_phone_conn = c;
                 s_conn_since = esp_timer_get_time();
                 s_and_sub = false;
                 s_cts.retries = 0;
                 s_cts.got_cts = false;
                 s_cts.active = false;
                 ui_lock(); phone_link(PHONE_ON, 0); watch_notify_android_link(true); ui_unlock();
-                ble_gattc_exchange_mtu(s_phone_conn, NULL, NULL);
+                ble_gattc_exchange_mtu(c, NULL, NULL);
                 /* НЕ форсируем pairing через ble_gap_security_initiate(): это рвёт Web Bluetooth
                    и часть Android-приложений. Android сам инициирует шифрование при доступе к HID
                    (характеристики с BLE_GATT_CHR_F_READ_ENC) — тогда придёт BLE_GAP_EVENT_ENC_CHANGE.
                    Фолбэк: если телефон не использует шифрование для CTS, опрашиваем через 1.2 с. */
                 ble_npl_callout_reset(&s_cts_timer, ble_npl_time_ms_to_ticks32(1200));
-                advertise();
+            } else if (c != s_dbg_conn) {
+                /* Второй пир не теряем: он станет "телефоном" при записи в gatt_and_cb()
+                   или при подписке на h_and_tx (Android-приложение переподключилось). */
+                ESP_LOGI(TAG, "2nd peer conn=%u kept (phone slot busy)", (unsigned)c);
             }
+            advertise();
         } else advertise();
         break;
     case BLE_GAP_EVENT_DISCONNECT: {
         uint16_t c = e->disconnect.conn.conn_handle;
+        if (c == s_phone_conn || c == s_dbg_conn) s_and_len = 0; /* не тащим хвост в новый коннект */
         if (c == s_phone_conn) {
             ble_npl_callout_stop(&s_cts_timer);
             s_cts.active = false;
@@ -538,7 +631,17 @@ static int gap_event(struct ble_gap_event *e, void *arg)
         }
         break;
     case BLE_GAP_EVENT_SUBSCRIBE:
-        if (e->subscribe.conn_handle == s_phone_conn && e->subscribe.attr_handle == h_and_tx) {
+        if (e->subscribe.attr_handle == h_and_tx) {
+            if (e->subscribe.conn_handle != s_phone_conn) {
+                /* Android переподключился вторым пиром — забираем слот телефона */
+                s_phone_conn = e->subscribe.conn_handle;
+                s_conn_since = esp_timer_get_time();
+                s_cts.retries = 0;
+                s_cts.got_cts = false;
+                s_cts.active = false;
+                ui_lock(); phone_link(PHONE_ON, 0); watch_notify_android_link(true); ui_unlock();
+                ESP_LOGI(TAG, "phone role taken by conn=%u on subscribe", (unsigned)s_phone_conn);
+            }
             s_and_sub = e->subscribe.cur_notify;
             if (s_and_sub) {
                 ble_request_phone_time();

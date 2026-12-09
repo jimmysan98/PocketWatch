@@ -434,7 +434,7 @@ setInterval(() => {
 }, 1000);
 
 /* ---------- Связь: Web Serial (0x303a) или Web Bluetooth (PocketWatch) ---------- */
-let port = null, reader = null, ble = null, bleq = Promise.resolve(), alive = 0, cfg = null, timeSyncedThisConn = false, weatherSyncedThisConn = false;
+let port = null, reader = null, ble = null, bleq = Promise.resolve(), alive = 0, cfg = null, weatherSyncedThisConn = false, timeResyncAttempts = 0, timeResyncTimer = null;
 const enc = new TextEncoder();
 
 async function syncWatchTime(withTz = true) {
@@ -442,6 +442,24 @@ async function syncWatchTime(withTz = true) {
   const tz = withTz ? -new Date().getTimezoneOffset() : parseInt($('tz').value, 10);
   await send(`time ${unix} ${tz}`);
   if ($('tz')) $('tz').value = String(tz);
+}
+
+/* Сброс счётчика/таймера повторной синхронизации времени (при новом подключении) */
+function resetTimeSync() {
+  timeResyncAttempts = 0;
+  if (timeResyncTimer) { clearTimeout(timeResyncTimer); timeResyncTimer = null; }
+}
+
+/* Если часы присылают ts_ok=false — повторяем syncWatchTime до 3 раз с интервалом 2 с.
+   Однократного флага мало: по BLE команда time может потеряться в первых фрагментах. */
+function scheduleTimeSync() {
+  if (timeResyncTimer || timeResyncAttempts >= 3) return;
+  timeResyncTimer = setTimeout(() => {
+    timeResyncTimer = null;
+    if (timeResyncAttempts >= 3) return;
+    timeResyncAttempts++;
+    syncWatchTime(true).catch(() => {});
+  }, timeResyncAttempts === 0 ? 0 : 2000);
 }
 
 async function pushWeatherFromBrowser(lat, lon, city) {
@@ -463,12 +481,23 @@ async function pushWeatherFromBrowser(lat, lon, city) {
 }
 
 async function send(c) {
+  const data = enc.encode(c + '\n');
   if (port && port.writable) {
     const w = port.writable.getWriter();
-    await w.write(enc.encode(c + '\n'));
-    w.releaseLock();
+    try { await w.write(data); } finally { w.releaseLock(); }
   } else if (ble) {
-    bleq = bleq.then(() => ble.writeValueWithoutResponse(enc.encode(c + '\n'))).catch(() => {});
+    bleq = bleq.then(async () => {
+      /* Web Bluetooth пишет максимум 20 байт за раз — режем команду на чанки.
+         Без этого длинные time/weather обрезались или терялись. */
+      const CHUNK = 20;
+      for (let off = 0; off < data.length; off += CHUNK) {
+        const part = data.slice(off, off + CHUNK);
+        if (ble.writeValueWithoutResponse) await ble.writeValueWithoutResponse(part);
+        else await ble.writeValue(part);
+        if (off + CHUNK < data.length) await new Promise(r => setTimeout(r, 15));
+      }
+      await new Promise(r => setTimeout(r, 20));
+    }).catch(e => console.warn('BLE write failed:', e));
     return bleq;
   }
 }
@@ -479,9 +508,10 @@ function onLine(l) {
     try {
       const s = JSON.parse(l.slice(3));
       const nowSec = Math.floor(Date.now() / 1000);
-      if ((!s.ts_ok || Math.abs((s.t || 0) - nowSec) > 15) && !timeSyncedThisConn) {
-        timeSyncedThisConn = true;
-        syncWatchTime(true);
+      if (!s.ts_ok || Math.abs((s.t || 0) - nowSec) > 15) {
+        scheduleTimeSync();
+      } else {
+        resetTimeSync(); /* синхронизировались: снимаем отложенные повторы */
       }
       $('scr').textContent = s.scr || '—';
       $('bat').textContent = s.bat >= 0 ? `${s.bat}%${s.ch ? ' ⚡' : ''}` : '—';
@@ -557,7 +587,7 @@ async function openPort(p) {
   readLoop();
   state('Подключены по кабелю', true);
   cfg = null;
-  timeSyncedThisConn = false;
+  resetTimeSync();
   weatherSyncedThisConn = false;
   await syncWatchTime(true);
   const ask = setInterval(() => { if (cfg || !port) clearInterval(ask); else send('config'); }, 1000);
@@ -596,10 +626,13 @@ $('ble').onclick = async () => {
       while ((i = acc.indexOf('\n')) >= 0) { onLine(acc.slice(0, i)); acc = acc.slice(i + 1); }
     });
     await tx.startNotifications();
-    dev.addEventListener('gattserverdisconnected', () => { ble = null; state('Bluetooth отключился', false); });
+    dev.addEventListener('gattserverdisconnected', () => { ble = null; resetTimeSync(); state('Bluetooth отключился', false); });
     state('Подключены по Bluetooth', true);
-    timeSyncedThisConn = false;
+    resetTimeSync();
     weatherSyncedThisConn = false;
+    /* Пауза 200 мс: не шлём time/config в то же мгновение, когда включились notify —
+       иначе первые пакеты теряются на стороне часов (окно событий Web Bluetooth). */
+    await new Promise(r => setTimeout(r, 200));
     await syncWatchTime(true);
     await send('config');
   } catch (e) { if (e.name !== 'NotFoundError') state('Bluetooth: ' + e.message, false); }

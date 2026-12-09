@@ -12,6 +12,7 @@ void ble_start(void);
 void ble_quiet(bool quiet);
 void ble_set_low_power(bool low_power);
 bool ble_android_connected(void);
+bool ble_android_subscribed(void); /* Android подписан на TX (принимает notify) */
 void ble_android_send_json(const char *json);
 void ble_request_phone_time(void);
 bool ble_debug_on(void);
@@ -106,4 +107,5 @@ void        ai_agent_submit_text(const char *user_text);
 void        ai_agent_set_key(const char *api_key);
 void        ai_agent_set_ws_url(const char *ws_url);
 int         ai_agent_state(void);
-const char *ai_agent_text(void);
+const char *ai_agent_text(void);                    /* оставлено для совместимости */
+void        ai_agent_copy_text(char *dst, size_t n); /* потокобезопасное копирование статуса */

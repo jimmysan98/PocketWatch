@@ -27,6 +27,7 @@ static volatile bool s_started = false;
 static volatile bool s_connected = false;
 static volatile bool s_connecting = false;
 static volatile bool s_user_hold = false;
+static volatile bool s_manual_disc = false; /* наш собственный disconnect: событие DISCONNECT игнорируем */
 static int s_refcount = 0;
 static int s_retries = 0;
 
@@ -63,12 +64,38 @@ static void start_sntp(void)
     }
 }
 
+/* Единая настройка STA: WPA2/WPA3-SAE + PMF (capable, но не required).
+   Без PMF/sae_pwe_h2e часть точек доступа (в т.ч. телефонный хотспот и роутеры с WPA3)
+   отказывает в подключении либо рвёт 4-way handshake. */
+static void fill_sta_cfg(wifi_config_t *wc)
+{
+    memset(wc, 0, sizeof *wc);
+    size_t slen = strnlen(s_ssid, sizeof(wc->sta.ssid));
+    size_t plen = strnlen(s_pass, sizeof(wc->sta.password));
+    memcpy(wc->sta.ssid, s_ssid, slen);
+    memcpy(wc->sta.password, s_pass, plen);
+    wc->sta.threshold.authmode = plen ? WIFI_AUTH_WPA_PSK : WIFI_AUTH_OPEN;
+    wc->sta.pmf_cfg.capable = true;
+    wc->sta.pmf_cfg.required = false;
+    wc->sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
+    wc->sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+    wc->sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
+}
+
 static void wifi_ev(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     (void)arg;
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         wifi_event_sta_disconnected_t *d = (wifi_event_sta_disconnected_t *)data;
         uint8_t rsn = d ? d->reason : 0;
+        if (s_manual_disc) {
+            /* Это наш esp_wifi_disconnect() перед переконфигурацией/остановкой:
+               не трогаем новое подключение и не пишем ложную ошибку. */
+            s_manual_disc = false;
+            s_connecting = false;
+            ESP_LOGI(TAG, "manual disconnect (reason %u) ignored", rsn);
+            return;
+        }
         s_connected = false;
         s_ip[0] = 0;
         bool auth_err = (rsn == WIFI_REASON_AUTH_EXPIRE || rsn == WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT ||
@@ -78,11 +105,17 @@ static void wifi_ev(void *arg, esp_event_base_t base, int32_t id, void *data)
         else if (rsn == WIFI_REASON_ASSOC_LEAVE) s_last_err[0] = 0;
         else snprintf(s_last_err, sizeof s_last_err, "Разрыв связи (%u)", rsn);
 
-        int limit = auth_err ? 1 : MAX_RETRIES;
+        /* При ошибке авторизации даём 2 попытки: первый 4-way handshake на мобильном
+           хотспоте часто рвётся из-за PMF/WPA3-согласования. */
+        int limit = auth_err ? 2 : MAX_RETRIES;
         if (s_started && (s_refcount > 0 || s_user_hold) && s_ssid[0] && rsn != WIFI_REASON_ASSOC_LEAVE && s_retries < limit) {
             s_retries++;
             s_connecting = true;
-            esp_wifi_connect();
+            esp_err_t ce = esp_wifi_connect();
+            if (ce != ESP_OK) {
+                s_connecting = false;
+                snprintf(s_last_err, sizeof s_last_err, "connect: %s", esp_err_to_name(ce));
+            }
         } else {
             s_connecting = false;
         }
@@ -160,12 +193,8 @@ static void apply_config_and_start_locked(bool need_connect)
             ESP_LOGE(TAG, "esp_wifi_set_mode failed: %s", esp_err_to_name(e));
             return;
         }
-        wifi_config_t wc = {0};
-        size_t slen = strnlen(s_ssid, sizeof(wc.sta.ssid));
-        size_t plen = strnlen(s_pass, sizeof(wc.sta.password));
-        memcpy(wc.sta.ssid, s_ssid, slen);
-        memcpy(wc.sta.password, s_pass, plen);
-        wc.sta.threshold.authmode = plen ? WIFI_AUTH_WPA_WPA2_PSK : WIFI_AUTH_OPEN;
+        wifi_config_t wc;
+        fill_sta_cfg(&wc);
         e = esp_wifi_set_config(WIFI_IF_STA, &wc);
         if (e != ESP_OK) {
             snprintf(s_last_err, sizeof s_last_err, "wifi config: %s", esp_err_to_name(e));
@@ -181,22 +210,51 @@ static void apply_config_and_start_locked(bool need_connect)
         esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
         s_started = true;
     }
-    if (need_connect && !s_connected && s_ssid[0] && !s_connecting) {
+    if (!need_connect) return;
+
+    /* Не оставляем «глушилку» DISCONNECT от прошлой попытки: иначе первый реальный
+       разрыв после неё будет проигнорирован и UI не увидит ошибку. */
+    s_manual_disc = false;
+    s_last_err[0] = 0;
+    /* Скан и connect взаимоисключающи: esp_wifi_connect() во время скана падает
+       с ESP_ERR_WIFI_STATE. Останавливаем скан и даём PHY успокоиться. */
+    if (s_scan_busy) {
+        esp_err_t sr = esp_wifi_scan_stop();
+        ESP_LOGI(TAG, "scan_stop before connect: %s", esp_err_to_name(sr));
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    if (!s_connected && !s_connecting) {
+        wifi_config_t wc;
+        fill_sta_cfg(&wc);
+        esp_err_t ce = esp_wifi_set_config(WIFI_IF_STA, &wc);
+        if (ce != ESP_OK) {
+            snprintf(s_last_err, sizeof s_last_err, "config: %s", esp_err_to_name(ce));
+            return;
+        }
         s_retries = 0;
         s_connecting = true;
-        if (esp_wifi_connect() != ESP_OK) s_connecting = false;
+        ce = esp_wifi_connect();
+        if (ce != ESP_OK) {
+            /* Молчать нельзя: при ESP_ERR_WIFI_STATE пользователь должен видеть причину */
+            snprintf(s_last_err, sizeof s_last_err, "connect: %s", esp_err_to_name(ce));
+            ESP_LOGW(TAG, "esp_wifi_connect failed: %s", esp_err_to_name(ce));
+            s_connecting = false;
+        }
     }
 }
 
 static void stop_wifi_locked(void)
 {
     if (!s_started) return;
+    bool was_conn = (s_connected || s_connecting);
     s_connected = false;
     s_connecting = false;
     s_started = false;
     s_ip[0] = 0;
-    esp_wifi_disconnect();
+    if (was_conn) s_manual_disc = true;
+    if (esp_wifi_disconnect() != ESP_OK) s_manual_disc = false;
     esp_wifi_stop();
+    s_manual_disc = false; /* остановка завершена: флаг больше не нужен */
 }
 
 void wifi_mgr_init(void)
@@ -227,12 +285,8 @@ void wifi_mgr_set_creds(const char *ssid, const char *pass)
         nvs_close(h);
     }
     if (s_started && !s_connected && !s_connecting && s_ssid[0]) {
-        wifi_config_t wc = {0};
-        size_t slen = strnlen(s_ssid, sizeof(wc.sta.ssid));
-        size_t plen = strnlen(s_pass, sizeof(wc.sta.password));
-        memcpy(wc.sta.ssid, s_ssid, slen);
-        memcpy(wc.sta.password, s_pass, plen);
-        wc.sta.threshold.authmode = plen ? WIFI_AUTH_WPA_WPA2_PSK : WIFI_AUTH_OPEN;
+        wifi_config_t wc;
+        fill_sta_cfg(&wc);
         esp_wifi_set_config(WIFI_IF_STA, &wc);
     }
     xSemaphoreGive(s_mtx);
@@ -266,11 +320,15 @@ void wifi_mgr_user_connect(const char *ssid, const char *pass)
 {
     if (!s_mtx) s_mtx = xSemaphoreCreateMutex();
     xSemaphoreTake(s_mtx, portMAX_DELAY);
+    if (s_scan_busy) esp_wifi_scan_stop(); /* скан мешает set_config/connect */
     if (s_started && (s_connected || s_connecting)) {
-        esp_wifi_disconnect();
+        s_manual_disc = true;
+        if (esp_wifi_disconnect() != ESP_OK) s_manual_disc = false;
         s_connected = false;
         s_connecting = false;
         s_ip[0] = 0;
+        /* Даём событию DISCONNECT доехать, чтобы новый connect не ловил ASSOC_LEAVE */
+        vTaskDelay(pdMS_TO_TICKS(80));
     }
     xSemaphoreGive(s_mtx);
     if (ssid && ssid[0]) wifi_mgr_set_creds(ssid, pass);
@@ -284,12 +342,8 @@ void wifi_mgr_user_connect(const char *ssid, const char *pass)
     s_last_err[0] = 0;
     s_retries = 0;
     if (s_started) {
-        wifi_config_t wc = {0};
-        size_t slen = strnlen(s_ssid, sizeof(wc.sta.ssid));
-        size_t plen = strnlen(s_pass, sizeof(wc.sta.password));
-        memcpy(wc.sta.ssid, s_ssid, slen);
-        memcpy(wc.sta.password, s_pass, plen);
-        wc.sta.threshold.authmode = plen ? WIFI_AUTH_WPA_WPA2_PSK : WIFI_AUTH_OPEN;
+        wifi_config_t wc;
+        fill_sta_cfg(&wc);
         esp_wifi_set_config(WIFI_IF_STA, &wc);
     }
     apply_config_and_start_locked(true);
@@ -337,18 +391,30 @@ static void scan_task(void *arg)
 {
     (void)arg;
     wifi_mgr_acquire(false);
-    /* Небольшая пауза, если прямо сейчас идёт попытка assoc/connect, чтобы scan_start прошёл чисто */
+    /* Не сканируем во время попытки подключения: scan_start/connect конфликтуют
+       (ESP_ERR_WIFI_STATE) и рвут assoc. */
     for (int i = 0; i < 15 && s_connecting; i++) vTaskDelay(pdMS_TO_TICKS(100));
+    if (s_connecting || (s_user_hold && !s_connected)) {
+        ESP_LOGI(TAG, "scan skipped: connect in progress");
+        wifi_mgr_release();
+        s_scan_seq++;
+        s_scan_busy = false;
+        vTaskDelete(NULL);
+        return;
+    }
 
     wifi_ap_record_t *recs = heap_caps_malloc(sizeof(wifi_ap_record_t) * 24, MALLOC_CAP_SPIRAM);
     if (recs) {
         wifi_scan_config_t cfg = {.show_hidden = false, .scan_type = WIFI_SCAN_TYPE_ACTIVE};
         esp_err_t sr = esp_wifi_scan_start(&cfg, true);
-        if (sr != ESP_OK && s_connecting) {
-            esp_wifi_disconnect();
-            s_connecting = false;
-            vTaskDelay(pdMS_TO_TICKS(100));
-            sr = esp_wifi_scan_start(&cfg, true);
+        if (sr != ESP_OK) {
+            /* Принудительная остановка скана ради подключения — не ошибка для UI.
+               Проверяем s_connecting ещё раз уже под мутексом (гонка с connect). */
+            ESP_LOGW(TAG, "scan_start failed: %s", esp_err_to_name(sr));
+            if (xSemaphoreTake(s_mtx, pdMS_TO_TICKS(100)) == pdTRUE) {
+                if (!s_connecting) snprintf(s_last_err, sizeof s_last_err, "scan: %s", esp_err_to_name(sr));
+                xSemaphoreGive(s_mtx);
+            }
         }
         if (sr == ESP_OK) {
             uint16_t n = 24;

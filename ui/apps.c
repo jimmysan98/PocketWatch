@@ -2106,7 +2106,7 @@ static void dc_open(lv_obj_t *scr)
 const app_t apps[] = {
     {.id = "ai", .name = "AI Чат", .icon = ICON_AI, .color = 0xBF5AF2, .open = app_ai_open, .close = app_ai_close, .button = app_ai_button, .awake = true},
     {.id = "wifi", .name = "Wi-Fi", .icon = ICON_WIFI, .color = 0x0A84FF, .open = app_wifi_open, .close = app_wifi_close, .button = app_wifi_button, .vertical = true, .awake = true},
-    {.id = "weather", .name = "Погода", .icon = ICON_WEATHER, .color = 0x0A84FF, .open = app_weather_open, .close = app_weather_close, .button = app_weather_button},
+    {.id = "weather", .name = "Погода", .icon = ICON_WEATHER, .color = 0x0A84FF, .open = app_weather_open, .close = app_weather_close, .button = app_weather_button, .awake = true},
     {.id = "radar", .name = "Wi-Fi Радар", .icon = ICON_RADAR, .color = 0x30D158, .open = app_radar_open, .close = app_radar_close, .button = app_radar_button, .awake = true},
     {.id = "clock", .name = "Часы", .icon = ICON_CLOCK, .color = 0x0091FF, .open = clock_open, .close = clock_close},
     {.id = "qr", .name = "Quick QR", .icon = ICON_QR, .color = 0x48484A, .open = qr_open, .close = qr_close, .awake = true},

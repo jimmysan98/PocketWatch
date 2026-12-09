@@ -100,8 +100,9 @@ static void ai_report_if_changed(void)
 {
     static int prev_st = -1;
     static char prev_txt[384] = "";
+    char txt[384];
+    ai_agent_copy_text(txt, sizeof txt); /* статус пишется под мьютексом — копируем, а не держим указатель */
     int st = ai_agent_state();
-    const char *txt = ai_agent_text();
     if (st == prev_st && !strcmp(prev_txt, txt)) return;
     prev_st = st;
     snprintf(prev_txt, sizeof prev_txt, "%s", txt);

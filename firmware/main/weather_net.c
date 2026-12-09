@@ -75,13 +75,28 @@ void weather_net_get_loc(double *lat, double *lon, char *city, size_t c_len)
     if (city && c_len) snprintf(city, c_len, "%s", s_city);
 }
 
+/* Короткая причина ошибки для экрана погоды (см. weather_net_err) */
+static void note_fetch_error(esp_err_t err, bool use_crt)
+{
+    const char *name = esp_err_to_name(err);
+    const char *short_err = use_crt ? "TLS err" : "HTTP err";
+    /* Сначала DNS/hostname: ESP_ERR_ESP_TLS_CANNOT_RESOLVE_HOSTNAME содержит «TLS»,
+       поэтому проверка TLS идёт после RESOLVE/HOSTNAME. */
+    if (strstr(name, "RESOLVE") || strstr(name, "resolve") || strstr(name, "HOSTNAME") ||
+        strstr(name, "DNS") || strstr(name, "dns")) short_err = "DNS err";
+    else if (strstr(name, "TIMEOUT") || strstr(name, "timeout")) short_err = "Timeout";
+    else if (strstr(name, "TLS") || strstr(name, "tls") || strstr(name, "SSL") || strstr(name, "CERT")) short_err = "TLS err";
+    snprintf(s_err, sizeof s_err, "%s", short_err);
+}
+
 static int http_fetch(const char *url, bool use_crt, char *resp, size_t rcap, int *out_code)
 {
     esp_http_client_config_t cfg = {
         .url = url,
-        .timeout_ms = 8000,
-        .buffer_size = 1024,
-        .buffer_size_tx = 512,
+        .timeout_ms = 10000,
+        /* 2 КБ на приём: ответ Open-Meteo с current+hourly не влезал в 1 КБ */
+        .buffer_size = 2048,
+        .buffer_size_tx = 1024,
         .crt_bundle_attach = use_crt ? esp_crt_bundle_attach : NULL,
     };
     esp_http_client_handle_t cli = esp_http_client_init(&cfg);
@@ -101,6 +116,7 @@ static int http_fetch(const char *url, bool use_crt, char *resp, size_t rcap, in
         resp[total] = 0;
         esp_http_client_close(cli);
     } else {
+        note_fetch_error(err, use_crt);
         ESP_LOGW(TAG, "HTTP open failed (%s): %s", use_crt ? "HTTPS" : "HTTP", esp_err_to_name(err));
     }
     esp_http_client_cleanup(cli);
@@ -148,7 +164,9 @@ static void fetch_task(void *arg)
     }
 
     wifi_mgr_acquire(true);
-    for (int i = 0; i < 65 && !wifi_mgr_is_connected(); i++) vTaskDelay(pdMS_TO_TICKS(150));
+    /* До 12 с на подключение: Wi-Fi после включения может подниматься долго,
+       а скан/connect в wifi_mgr разведены по времени. */
+    for (int i = 0; i < 80 && !wifi_mgr_is_connected(); i++) vTaskDelay(pdMS_TO_TICKS(150));
 
     if (!wifi_mgr_is_connected()) {
         const char *we = wifi_mgr_last_err();
@@ -158,6 +176,10 @@ static void fetch_task(void *arg)
         vTaskDelete(NULL);
         return;
     }
+
+    char ip[20] = {0};
+    wifi_mgr_get_ip(ip, sizeof ip);
+    ESP_LOGI(TAG, "Wi-Fi ready: ip=%s", ip);
 
     /* Даём SNTP немного времени до завершения HTTP, чтобы время подтянулось перед сном Wi-Fi */
     for (int k = 0; k < 15 && !time_is_valid(); k++) vTaskDelay(pdMS_TO_TICKS(100));
@@ -184,8 +206,13 @@ static void fetch_task(void *arg)
         }
         if (!ok) {
             if (code > 0 && code != 200) snprintf(s_err, sizeof s_err, "HTTP %d", code);
-            else snprintf(s_err, sizeof s_err, "Ошибка погоды");
-            ESP_LOGW(TAG, "Weather fetch failed: http=%d bytes=%d", code, n);
+            else if (!s_err[0]) snprintf(s_err, sizeof s_err, "Ошибка погоды");
+            ESP_LOGW(TAG, "Weather fetch failed: http=%d bytes=%d wifi=%d ip=%s err=%s",
+                     code, n, (int)wifi_mgr_is_connected(), ip, s_err);
+        } else {
+            s_err[0] = 0;
+            ESP_LOGI(TAG, "Weather OK: http=%d bytes=%d wifi=%d ip=%s", code, n,
+                     (int)wifi_mgr_is_connected(), ip);
         }
         free(resp);
     } else {
