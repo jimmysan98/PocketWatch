@@ -1,14 +1,11 @@
 /* The menu's apps. Each one builds its screen in open() and cleans its timers in close().
    Colours, fonts, the clock face and the meters come from the current theme (theme.h). */
 #include "app_ai.h"
-#include "app_radar.h"
 #include "app_wifi.h"
 #include "board.h"
 #include "doodle.h"
 #include "maze.h"
-#include "mic.h"
 #include "phone.h"
-#include "profile.h"
 #include "shell.h"
 #include "theme.h"
 #include "voice.h"
@@ -47,7 +44,7 @@ static struct {
     lv_obj_t *cells[MCOLS * 7], *ring[60], *date, *info, *window, *hands[3], *arcs[3], *comp[2];
     lv_obj_t *grid, *rows[3]; /* the terminal face: one object for all the cells, three data rows */
     th_cell_t tc[MCOLS * 7 + 60];
-    int nd;
+    int nd, last_sec, last_bat, last_wifi;
     lv_point_precise_t pts[3][2], ticks[60][2];
     lv_timer_t *timer;
 } ck;
@@ -68,7 +65,13 @@ static void clock_tick(lv_timer_t *t)
 {
     (void)t;
     struct tm tm = local_now();
-    int steps = watch_steps();
+    bool ch_tmp = false;
+    int bat_now = shell_battery_level(&ch_tmp);
+    int wifi_now = wifi_mgr_is_connected() ? 1 : 0;
+    if (t && tm.tm_sec == ck.last_sec && bat_now == ck.last_bat && wifi_now == ck.last_wifi) return;
+    ck.last_sec = tm.tm_sec;
+    ck.last_bat = bat_now;
+    ck.last_wifi = wifi_now;
     weather_info_t wi;
     weather_get(&wi);
     if (th->clock == CLOCK_DOTS) matrix_set(tm.tm_hour, tm.tm_min);
@@ -84,8 +87,7 @@ static void clock_tick(lv_timer_t *t)
         for (int i = 0; i < 60; i++) th_cell_set(ck.grid, &ck.tc[ck.nd + i], i < tm.tm_sec ? th->text : th->off); /* a cell a second */
         snprintf(t, sizeof t, "%s  %d %s %d", WD[tm.tm_wday], tm.tm_mday, MON[tm.tm_mon], tm.tm_year + 1900);
         lv_label_set_text(ck.date, th_label(t));
-        snprintf(t, sizeof t, "%d", steps);
-        th_leader(ck.rows[0], "шаги", t, 202);
+        th_leader(ck.rows[0], "wifi", wifi_now ? "OK" : "--", 202);
         th_leader(ck.rows[1], "заряд", shell_battery_text(), 202);
         if (wi.valid) snprintf(t, sizeof t, "%+.0f°", wi.temp_c);
         else snprintf(t, sizeof t, "%s", audio_ctrl_spk_on() ? "вкл" : "тихо");
@@ -107,12 +109,11 @@ static void clock_tick(lv_timer_t *t)
         lv_label_set_text(ck.date, d);
         bool ch = false;
         int bat = shell_battery_level(&ch);
-        int sp = steps * 100 / 10000;
         int wv = wi.valid ? wi.humidity : 0;
-        lv_arc_set_value(ck.arcs[0], sp > 100 ? 100 : sp);
+        lv_arc_set_value(ck.arcs[0], wifi_now ? 100 : 0);
         lv_arc_set_value(ck.arcs[1], bat < 0 ? 0 : bat);
         lv_arc_set_value(ck.arcs[2], wv < 0 ? 0 : wv > 100 ? 100 : wv);
-        lv_label_set_text_fmt(ck.comp[0], "%d", steps);
+        lv_label_set_text(ck.comp[0], wifi_now ? "WiFi" : "--");
         if (wi.valid) lv_label_set_text_fmt(ck.comp[1], "%+.0f°", wi.temp_c);
         else lv_label_set_text(ck.comp[1], shell_battery_text());
     }
@@ -208,415 +209,14 @@ static void clock_open(lv_obj_t *scr)
             lv_obj_center(ck.comp[i]);
         }
     }
+    ck.last_sec = -1;
+    ck.last_bat = -2;
+    ck.last_wifi = -1;
     clock_tick(NULL);
     ck.timer = lv_timer_create(clock_tick, 250, NULL);
 }
 
 static void clock_close(void) { lv_timer_delete(ck.timer); }
-
-/* ================= timer: drag the arc to set minutes, it keeps running when you leave ================= */
-
-static struct {
-    int minutes;
-    bool running, open;
-    uint32_t end_tick, left_ms; /* left_ms when paused */
-    lv_obj_t *arc, *time, *start;
-    lv_timer_t *ui;
-    /* the terminal face: a ring of 60 one-minute cells with a knob, block digits, two buttons */
-    lv_obj_t *grid, *head, *sub, *go, *pause, *foot;
-    th_cell_t tc[70 + 147 + 60 + 2]; /* "MM" while setting, "MM:SS" while counting, the ring, the knob */
-} tm_ = {.minutes = 5};
-#define TM_MM 0
-#define TM_MMSS 70
-#define TM_RING (70 + 147)
-#define TM_KNOB (70 + 147 + 60)
-
-static uint32_t timer_left(void)
-{
-    if (!tm_.running) return tm_.left_ms;
-    int32_t left = (int32_t)(tm_.end_tick - lv_tick_get());
-    return left > 0 ? (uint32_t)left : 0;
-}
-
-static void timer_ui_term(void)
-{
-    uint32_t left = timer_left();
-    bool fresh = !tm_.running && left == (uint32_t)tm_.minutes * 60000;
-    char t[32];
-    lv_label_set_text(tm_.head, th_label(fresh ? "pw-01 // таймер" : tm_.running ? "таймер // идёт" : "таймер // пауза"));
-    if (fresh) {
-        snprintf(t, sizeof t, "%02d", tm_.minutes);
-        th_blocks_hide(tm_.grid, tm_.tc + TM_MMSS, 147);
-        th_blocks_show(tm_.grid, tm_.tc + TM_MM, t, th->text);
-        lv_label_set_text(tm_.sub, th_label("минут"));
-    } else {
-        snprintf(t, sizeof t, "%02u:%02u", (unsigned)(left / 60000), (unsigned)(left / 1000 % 60));
-        th_blocks_hide(tm_.grid, tm_.tc + TM_MM, 70);
-        th_blocks_show(tm_.grid, tm_.tc + TM_MMSS, t, tm_.running ? th->text : th->dim);
-        snprintf(t, sizeof t, "из %02d:00", tm_.minutes);
-        lv_label_set_text(tm_.sub, th_label(t));
-    }
-    /* a cell a minute: set, or still to go; the running minute blinks */
-    int lit = fresh ? tm_.minutes : (int)((left + 59999) / 60000);
-    bool blink = tm_.running && lv_tick_get() / 500 % 2;
-    for (int i = 0; i < 60; i++)
-        th_cell_set(tm_.grid, &tm_.tc[TM_RING + i], i < lit - 1 || (i == lit - 1 && !blink) ? th->text : i == lit - 1 ? th->dim : th->off);
-    th_cell_t *k = &tm_.tc[TM_KNOB];
-    float a = (tm_.minutes - 0.5f) * 6.2831853f / 60 - 1.5707963f;
-    int kx = (int)lroundf(SCR / 2 + cosf(a) * 196), ky = (int)lroundf(SCR / 2 + sinf(a) * 196);
-    if (k[0].x != kx - 11 || k[0].y != ky - 11 || (k[0].color == TH_NONE) == fresh) {
-        k[0] = (th_cell_t){(int16_t)(kx - 11), (int16_t)(ky - 11), 22, 22, fresh ? th->text : TH_NONE};
-        k[1] = (th_cell_t){(int16_t)(kx - 4), (int16_t)(ky - 4), 8, 8, fresh ? th->bg : TH_NONE};
-        lv_obj_invalidate(tm_.grid);
-    }
-    lv_obj_set_flag(tm_.go, LV_OBJ_FLAG_HIDDEN, tm_.running);
-    lv_obj_set_flag(tm_.pause, LV_OBJ_FLAG_HIDDEN, !tm_.running);
-    lv_label_set_text(tm_.foot, th_label(fresh ? TH_DOWN " назад" : TH_DOWN " сброс"));
-}
-
-static void timer_ui(lv_timer_t *t)
-{
-    (void)t;
-    if (!tm_.open) return;
-    if (TH_TERMINAL) { timer_ui_term(); return; }
-    uint32_t left = timer_left();
-    bool fresh = !tm_.running && left == (uint32_t)tm_.minutes * 60000;
-    lv_label_set_text_fmt(tm_.time, "%02u:%02u", (unsigned)(left / 60000), (unsigned)((left / 1000) % 60));
-    lv_label_set_text(lv_obj_get_child(tm_.start, 0), tm_.running ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
-    if (!fresh) lv_arc_set_value(tm_.arc, (int32_t)((left + 59999) / 60000));
-    lv_obj_set_state(tm_.arc, LV_STATE_DISABLED, !fresh); /* the knob only sets a fresh timer */
-}
-
-static void timer_watch(lv_timer_t *t) /* runs always: rings even when the app is closed */
-{
-    (void)t;
-    if (tm_.running && timer_left() == 0) {
-        tm_.running = false;
-        tm_.left_ms = (uint32_t)tm_.minutes * 60000;
-        watch_wake();
-        shell_home();
-        if (audio_ctrl_spk_on()) voice_say(VOICE_ALARM);
-    }
-}
-
-static void timer_set(lv_event_t *e)
-{
-    (void)e;
-    tm_.minutes = lv_arc_get_value(tm_.arc);
-    tm_.left_ms = (uint32_t)tm_.minutes * 60000;
-    timer_ui(NULL);
-}
-
-static void timer_start(lv_event_t *e)
-{
-    (void)e;
-    if (tm_.running) tm_.left_ms = timer_left(), tm_.running = false;
-    else tm_.end_tick = lv_tick_get() + tm_.left_ms, tm_.running = true;
-    timer_ui(NULL);
-}
-
-static void timer_reset(lv_event_t *e)
-{
-    (void)e;
-    tm_.running = false;
-    tm_.left_ms = (uint32_t)tm_.minutes * 60000;
-    if (tm_.arc) lv_arc_set_value(tm_.arc, tm_.minutes);
-    timer_ui(NULL);
-}
-
-/* top: start and pause; bottom: reset a used timer, or leave a fresh one */
-static bool timer_button(int id)
-{
-    bool fresh = !tm_.running && timer_left() == (uint32_t)tm_.minutes * 60000;
-    if (id == PIP_BTN_PWR) timer_start(NULL);
-    else if (!fresh) timer_reset(NULL);
-    else return false;
-    return true;
-}
-
-static void timer_drag(lv_event_t *e) /* the terminal ring: drag round it to set the minutes */
-{
-    (void)e;
-    if (tm_.running || timer_left() != (uint32_t)tm_.minutes * 60000) return;
-    lv_point_t p;
-    lv_indev_get_point(lv_indev_active(), &p);
-    float dx = p.x - SCR / 2, dy = p.y - SCR / 2;
-    if (hypotf(dx, dy) < 140) return; /* the middle is for the button */
-    float a = atan2f(dx, -dy) * 57.2958f;
-    int m = (int)ceilf((a < 0 ? a + 360 : a) / 6);
-    tm_.minutes = m < 1 ? 1 : m > 60 ? 60 : m;
-    tm_.left_ms = (uint32_t)tm_.minutes * 60000;
-    timer_ui(NULL);
-}
-
-static void timer_open_term(lv_obj_t *scr)
-{
-    tm_.head = th_header(scr, "", 92);
-    th_blocks(tm_.tc + TM_MM, 174, 163, "00", 11, 9);
-    th_blocks(tm_.tc + TM_MMSS, 97, 163, "00:00", 11, 9);
-    th_ring(tm_.tc + TM_RING, 60, 196, 9);
-    tm_.tc[TM_KNOB] = tm_.tc[TM_KNOB + 1] = (th_cell_t){0, 0, 1, 1, TH_NONE};
-    tm_.grid = th_cells(scr, tm_.tc, TM_KNOB + 2);
-    tm_.sub = th_text_at(scr, th->tiny, th->dim, "", -1, 251);
-    lv_obj_set_style_text_letter_space(tm_.sub, 2, 0);
-    tm_.go = th_button_at(scr, 163, 286, 140, TH_UP " старт", true, timer_start);
-    tm_.pause = th_button_at(scr, 163, 286, 140, TH_UP " пауза", false, timer_start);
-    tm_.foot = th_footer(scr, "", 347);
-    lv_obj_add_flag(scr, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(scr, timer_drag, LV_EVENT_PRESSING, NULL);
-}
-
-static void timer_open(lv_obj_t *scr)
-{
-    if (!tm_.running && !tm_.left_ms) tm_.left_ms = (uint32_t)tm_.minutes * 60000;
-    tm_.open = true;
-    if (TH_TERMINAL) {
-        timer_open_term(scr);
-        timer_ui(NULL);
-        tm_.ui = lv_timer_create(timer_ui, 100, NULL);
-        return;
-    }
-    tm_.arc = lv_arc_create(scr);
-    lv_obj_set_size(tm_.arc, 400, 400);
-    lv_obj_center(tm_.arc);
-    lv_arc_set_range(tm_.arc, 1, 60);
-    lv_arc_set_value(tm_.arc, tm_.minutes);
-    lv_arc_set_bg_angles(tm_.arc, 135, 45);
-    lv_obj_set_style_arc_width(tm_.arc, 14, LV_PART_MAIN);
-    lv_obj_set_style_arc_width(tm_.arc, 14, LV_PART_INDICATOR);
-    lv_obj_set_style_arc_rounded(tm_.arc, th->radius != 0, LV_PART_MAIN);
-    lv_obj_set_style_arc_rounded(tm_.arc, th->radius != 0, LV_PART_INDICATOR);
-    lv_obj_set_style_arc_color(tm_.arc, lv_color_hex(th->faint), LV_PART_MAIN);
-    lv_obj_set_style_arc_color(tm_.arc, lv_color_hex(th->accent), LV_PART_INDICATOR);
-    lv_obj_set_style_bg_color(tm_.arc, lv_color_hex(th->text), LV_PART_KNOB);
-    lv_obj_set_style_radius(tm_.arc, th->radius, LV_PART_KNOB);
-    lv_obj_set_style_pad_all(tm_.arc, 6, LV_PART_KNOB);
-    lv_obj_add_event_cb(tm_.arc, timer_set, LV_EVENT_VALUE_CHANGED, NULL);
-    tm_.time = th_text(scr, th->digits, th->text, "");
-    lv_obj_align(tm_.time, LV_ALIGN_CENTER, 0, -30);
-    tm_.start = th_button(scr, LV_SYMBOL_PLAY, true, timer_start);
-    lv_obj_set_size(tm_.start, 84, 64);
-    lv_obj_align(tm_.start, LV_ALIGN_CENTER, -50, 92);
-    lv_obj_t *reset = th_button(scr, LV_SYMBOL_REFRESH, false, timer_reset);
-    lv_obj_set_size(reset, 84, 64);
-    lv_obj_align(reset, LV_ALIGN_CENTER, 50, 92);
-    timer_ui(NULL);
-    tm_.ui = lv_timer_create(timer_ui, 200, NULL);
-}
-
-static void timer_close(void)
-{
-    lv_timer_delete(tm_.ui);
-    tm_.arc = NULL;
-    tm_.open = false;
-}
-
-/* ================= torch: the whole AMOLED as a lamp; tap for colour, drag up/down for brightness ================= */
-
-static struct {
-    lv_obj_t *scr, *hint;
-    int color;
-    float level;
-    int32_t drag_y;
-} tc = {.level = 1};
-
-static void torch_paint(void)
-{
-    static const uint32_t colors[] = {0xFFFFFF, 0xFFD9A0, 0xFF2A1A};
-    uint32_t c = colors[tc.color];
-    lv_obj_set_style_bg_image_src(tc.scr, NULL, 0);
-    lv_obj_set_style_bg_color(tc.scr, lv_color_make((uint8_t)((c >> 16 & 255) * tc.level), (uint8_t)((c >> 8 & 255) * tc.level),
-                                                    (uint8_t)((c & 255) * tc.level)), 0);
-}
-
-static void torch_input(lv_event_t *e)
-{
-    lv_event_code_t code = lv_event_get_code(e);
-    lv_point_t p;
-    lv_indev_get_point(lv_indev_active(), &p);
-    if (code == LV_EVENT_PRESSED) tc.drag_y = p.y;
-    else if (code == LV_EVENT_PRESSING) {
-        tc.level = fmaxf(0.15f, fminf(1, tc.level - (p.y - tc.drag_y) / 300.0f));
-        tc.drag_y = p.y;
-        torch_paint();
-    } else if (code == LV_EVENT_SHORT_CLICKED) {
-        tc.color = (tc.color + 1) % 3;
-        torch_paint();
-    }
-}
-
-static void torch_open(lv_obj_t *scr)
-{
-    tc.scr = scr;
-    torch_paint();
-    tc.hint = th_text(scr, th->small, 0x777777, "тап — цвет\nвверх/вниз — яркость");
-    lv_obj_center(tc.hint);
-    lv_obj_fade_out(tc.hint, 600, 1800);
-    lv_obj_add_flag(scr, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(scr, torch_input, LV_EVENT_ALL, NULL);
-}
-
-/* ================= quick QR: your links to show people; swipe left/right ================= */
-/* Built here with qrcodegen at HIGH error correction (30%) instead of lv_qrcode (15%),
-   so the brand mark in the middle can cover modules and the code still scans. */
-#include "src/libs/qrcode/qrcodegen.h"
-
-#define QR_COUNT (profile_links() ? profile_links() : 1) /* the links set in the panel (profile.h) */
-#define QR_PX 240
-#define QR_TERM 252 /* the terminal's code fills its ink plate, modules in the background colour */
-static struct {
-    lv_obj_t *pg[2], *img[2], *service[2], *name[2]; /* two pages: the one up and the one sliding in */
-    lv_obj_t *dots[8], *head, *grid;
-    th_cell_t pages[8];
-    lv_draw_buf_t *buf[8];   /* every code drawn once: the Telegram plane takes longer than a frame */
-    lv_timer_t *warm;
-    int i, size, dir, theme, cur, rev; /* rev: the profile the codes were drawn from */
-    uint8_t done;             /* which bufs hold their code for this theme */
-} qr;
-
-static void qr_render(int i)
-{
-    if (qr.done >> i & 1) return;
-    qr.done |= (uint8_t)(1 << i);
-    const char *text = profile_link(i)->url;
-    int brand = profile_brand(text);
-    static uint8_t code[qrcodegen_BUFFER_LEN_FOR_VERSION(10)], tmp[qrcodegen_BUFFER_LEN_FOR_VERSION(10)];
-    uint32_t *px = (uint32_t *)qr.buf[i]->data, size = qr.size;
-    uint32_t light = TH_TERMINAL ? 0xFF000000 | th->text : 0xFFFFFFFF, dark = TH_TERMINAL ? 0xFF000000 | th->bg : 0xFF000000;
-    for (uint32_t i = 0; i < size * size; i++) px[i] = light;
-    if (!qrcodegen_encodeText(text, tmp, code, qrcodegen_Ecc_HIGH, 1, 10, qrcodegen_Mask_AUTO, true)) return;
-    /* whole pixels per module and a quiet zone: four modules on white, the plate's 10 px edge in the terminal */
-    int n = qrcodegen_getSize(code), m = TH_TERMINAL ? (int)(size - 20) / n : (int)size / (n + 4), off = ((int)size - m * n) / 2;
-    for (int y = 0; y < n; y++)
-        for (int x = 0; x < n; x++)
-            if (qrcodegen_getModule(code, x, y))
-                for (int dy = 0; dy < m; dy++)
-                    for (int dx = 0; dx < m; dx++) px[(off + y * m + dy) * size + off + x * m + dx] = dark;
-    int logo = (int)(m * n * 0.26f); /* about a quarter of the code: well inside what HIGH can lose */
-    if (brand && TH_TERMINAL) doodle_brand_ink(brand, px, (int)size, ((int)size - logo) / 2, ((int)size - logo) / 2, logo, dark, light);
-    else if (brand) doodle_brand(brand, px, (int)size, ((int)size - logo) / 2, ((int)size - logo) / 2, logo);
-}
-
-static void qr_warm(lv_timer_t *t) /* the others, one a tick, while nobody is swiping yet */
-{
-    for (int i = 0; i < QR_COUNT && i < 8; i++)
-        if (!(qr.done >> i & 1)) { qr_render(i); return; }
-    lv_timer_delete(t), qr.warm = NULL;
-}
-
-static void qr_fill(int p, int i) /* page p shows code i */
-{
-    qr_render(i);
-    lv_image_set_src(qr.img[p], qr.buf[i]);
-    if (TH_TERMINAL) {
-        char t[96];
-        snprintf(t, sizeof t, "%s #%06X // %s#", profile_link(i)->service, (unsigned)th->dim, profile_link(i)->handle);
-        lv_label_set_text(qr.service[p], th_label(t));
-        return;
-    }
-    lv_label_set_text(qr.service[p], th_label(profile_link(i)->service));
-    lv_label_set_text(qr.name[p], profile_link(i)->handle); /* handles stay as they are */
-}
-
-static void qr_marks(void) /* where we are: the header and the page cells, or the dots */
-{
-    if (TH_TERMINAL) {
-        char t[48];
-        snprintf(t, sizeof t, "pw-01 // qr %d/%d", qr.i + 1, QR_COUNT);
-        lv_label_set_text(qr.head, th_label(t));
-        for (int k = 0; k < QR_COUNT && k < 8; k++) th_cell_set(qr.grid, &qr.pages[k], k == qr.i ? th->text : th->off);
-    } else
-        for (int k = 0; k < QR_COUNT && k < 8; k++) lv_obj_set_style_bg_opa(qr.dots[k], k == qr.i ? LV_OPA_COVER : LV_OPA_30, 0);
-}
-
-/* a carousel: the code goes with the finger and the next one comes in right behind it */
-static void qr_slide(void *v, int32_t t)
-{
-    (void)v;
-    int x = qr.dir * SCR * t / 1000;
-    lv_obj_set_style_translate_x(qr.pg[qr.cur], -x, 0);
-    lv_obj_set_style_translate_x(qr.pg[!qr.cur], qr.dir * SCR - x, 0);
-}
-
-static void qr_landed(lv_anim_t *a)
-{
-    (void)a;
-    qr.cur = !qr.cur;
-    lv_obj_add_flag(qr.pg[!qr.cur], LV_OBJ_FLAG_HIDDEN);
-}
-
-static void qr_gesture(lv_event_t *e)
-{
-    (void)e;
-    lv_dir_t d = lv_indev_get_gesture_dir(lv_indev_active());
-    if (d != LV_DIR_LEFT && d != LV_DIR_RIGHT) return;
-    if (lv_anim_delete(&qr, qr_slide)) qr_slide(NULL, 1000), qr_landed(NULL); /* a swipe mid-slide: land the last one first */
-    qr.dir = d == LV_DIR_LEFT ? 1 : -1;
-    qr.i = (qr.i + QR_COUNT + qr.dir) % QR_COUNT;
-    qr_fill(!qr.cur, qr.i);
-    lv_obj_remove_flag(qr.pg[!qr.cur], LV_OBJ_FLAG_HIDDEN);
-    qr_marks();
-    lv_anim_t a;
-    lv_anim_init(&a);
-    lv_anim_set_var(&a, &qr);
-    lv_anim_set_exec_cb(&a, qr_slide);
-    lv_anim_set_values(&a, 0, 1000);
-    lv_anim_set_duration(&a, 320);
-    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
-    lv_anim_set_completed_cb(&a, qr_landed);
-    lv_anim_start(&a);
-}
-
-static void qr_close(void)
-{
-    lv_anim_delete(&qr, qr_slide);
-    if (qr.warm) lv_timer_delete(qr.warm), qr.warm = NULL;
-}
-
-static void qr_open(lv_obj_t *scr)
-{
-    int size = TH_TERMINAL ? QR_TERM : QR_PX;
-    if (qr.theme != theme_index() + 1) qr.done = 0, qr.theme = theme_index() + 1; /* other colours */
-    if (qr.rev != profile_rev) qr.done = 0, qr.rev = profile_rev, qr.i = 0;  /* other links */
-    for (int k = 0; k < QR_COUNT && k < 8; k++) {
-        if (qr.buf[k] && qr.size != size) lv_draw_buf_destroy(qr.buf[k]), qr.buf[k] = NULL, qr.done = 0;
-        if (!qr.buf[k]) qr.buf[k] = lv_draw_buf_create(size, size, LV_COLOR_FORMAT_ARGB8888, 0);
-    }
-    qr.size = size;
-    if (!qr.warm) qr.warm = lv_timer_create(qr_warm, 60, NULL);
-    lv_obj_add_event_cb(scr, qr_gesture, LV_EVENT_GESTURE, NULL);
-    for (int p = 0; p < 2; p++) {
-        lv_obj_t *pg = qr.pg[p] = th_box(scr, 0, 0, SCR, SCR, 0, 0);
-        lv_obj_set_style_bg_opa(pg, LV_OPA_TRANSP, 0);
-        if (TH_TERMINAL) {
-            qr.img[p] = lv_image_create(pg);
-            lv_obj_set_pos(qr.img[p], 107, 78);
-            qr.service[p] = th_text_at(pg, th->tiny_bold, th->text, "", -1, 345);
-            lv_label_set_recolor(qr.service[p], true);
-            continue;
-        }
-        lv_obj_t *card = th_box(pg, (SCR - 270) / 2, (SCR - 270) / 2 + 18, 270, 270, th->radius ? 22 : 0, 0xFFFFFF);
-        qr.img[p] = lv_image_create(card);
-        lv_obj_center(qr.img[p]);
-        qr.service[p] = th_text(pg, th->small, th->dim, "");
-        lv_obj_align(qr.service[p], LV_ALIGN_TOP_MID, 0, 30);
-        qr.name[p] = th_text(pg, th->body, th->text, "");
-        lv_obj_set_style_text_letter_space(qr.name[p], 0, 0);
-        lv_obj_align(qr.name[p], LV_ALIGN_TOP_MID, 0, 56);
-    }
-    if (TH_TERMINAL) {
-        qr.head = th_header(scr, "", 40);
-        for (int k = 0; k < QR_COUNT && k < 8; k++) qr.pages[k] = (th_cell_t){(int16_t)(SCR / 2 - (QR_COUNT * 11 - 2) / 2 + k * 11), 376, 9, 9, th->off};
-        qr.grid = th_cells(scr, qr.pages, QR_COUNT < 8 ? QR_COUNT : 8);
-        th_footer(scr, TH_LEFT " " TH_RIGHT " свайп   " TH_DOWN " назад", 399);
-    } else
-        for (int k = 0; k < QR_COUNT && k < 8; k++)
-            qr.dots[k] = dot(scr, SCR / 2 + (int)((k - (QR_COUNT - 1) / 2.0f) * 18), SCR - 54, 8, th->text);
-    qr.cur = 0;
-    lv_obj_add_flag(qr.pg[1], LV_OBJ_FLAG_HIDDEN);
-    qr_fill(0, qr.i);
-    qr_marks();
-}
 
 /* ================= ball: roll onto the hearts before the ring runs out; touching the rim starts over ===== */
 
@@ -987,6 +587,8 @@ static struct {
     lv_obj_t *grid, *lap_rows[3], *foot; /* terminal */
     th_cell_t tc[147];
     int drawn;
+    uint32_t last_cs;
+    int last_state;
 } sw;
 
 static uint32_t sw_elapsed(void) { return sw.acc + (sw.running ? lv_tick_elaps(sw.start) : 0); }
@@ -1018,19 +620,27 @@ static void sw_draw(lv_timer_t *t)
 {
     (void)t;
     if (!sw.time) return;
-    if (TH_TERMINAL) { sw_draw_term(); return; }
     uint32_t e = sw_elapsed();
+    uint32_t cs = e / 10;
+    int state = sw.n * 4 + sw.running * 2 + (e > 0);
+    if (t && cs == sw.last_cs && state == sw.last_state) return;
+    sw.last_cs = cs;
+    sw.last_state = state;
+    if (TH_TERMINAL) { sw_draw_term(); return; }
     lv_label_set_text_fmt(sw.time, "%02u:%02u", (unsigned)(e / 60000 % 100), (unsigned)(e / 1000 % 60));
-    lv_label_set_text_fmt(sw.cs, ".%02u", (unsigned)(e / 10 % 100));
-    char buf[160] = "", line[48];
-    for (int i = sw.n - 1; i >= 0 && i >= sw.n - 3; i--) { /* the last three laps, newest first */
-        uint32_t lap = sw.laps[i] - (i ? sw.laps[i - 1] : 0);
-        snprintf(line, sizeof line, "%sкруг %d   %02u:%02u.%02u", buf[0] ? "\n" : "", i + 1, (unsigned)(lap / 60000),
-                 (unsigned)(lap / 1000 % 60), (unsigned)(lap / 10 % 100));
-        strncat(buf, line, sizeof buf - strlen(buf) - 1);
+    lv_label_set_text_fmt(sw.cs, ".%02u", (unsigned)(cs % 100));
+    if (state != sw.drawn) {
+        sw.drawn = state;
+        char buf[160] = "", line[48];
+        for (int i = sw.n - 1; i >= 0 && i >= sw.n - 3; i--) { /* the last three laps, newest first */
+            uint32_t lap = sw.laps[i] - (i ? sw.laps[i - 1] : 0);
+            snprintf(line, sizeof line, "%sкруг %d   %02u:%02u.%02u", buf[0] ? "\n" : "", i + 1, (unsigned)(lap / 60000),
+                     (unsigned)(lap / 1000 % 60), (unsigned)(lap / 10 % 100));
+            strncat(buf, line, sizeof buf - strlen(buf) - 1);
+        }
+        lv_label_set_text(sw.list, th_label(buf));
+        lv_obj_set_style_text_color(sw.time, lv_color_hex(sw.running || !e ? th->text : th->dim), 0);
     }
-    lv_label_set_text(sw.list, th_label(buf));
-    lv_obj_set_style_text_color(sw.time, lv_color_hex(sw.running || !e ? th->text : th->dim), 0);
 }
 
 static bool sw_button(int id)
@@ -1067,6 +677,8 @@ static void sw_open(lv_obj_t *scr)
         th_text_at(scr, th->tiny, th->mute, "тап: пауза", -1, 341);
         sw.foot = th_footer(scr, "", 367);
         sw.drawn = -1;
+        sw.last_cs = 0xFFFFFFFFu;
+        sw.last_state = -1;
         lv_obj_add_flag(scr, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(scr, sw_tap, LV_EVENT_SHORT_CLICKED, NULL);
         sw_draw(NULL);
@@ -1079,6 +691,9 @@ static void sw_open(lv_obj_t *scr)
     lv_obj_align(sw.cs, LV_ALIGN_CENTER, 0, 4);
     sw.list = th_text(scr, th->small, th->text, "");
     lv_obj_align(sw.list, LV_ALIGN_CENTER, 0, 74);
+    sw.drawn = -1;
+    sw.last_cs = 0xFFFFFFFFu;
+    sw.last_state = -1;
     lv_obj_add_flag(scr, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(scr, sw_tap, LV_EVENT_SHORT_CLICKED, NULL);
     sw_draw(NULL);
@@ -1089,222 +704,6 @@ static void sw_close(void)
 {
     lv_timer_delete(sw.ui);
     sw.time = NULL;
-}
-
-/* ================= badge: the name, big; a tap or the top button changes the layout ================= */
-
-#ifdef KEYPET_AITU /* the owner's own build: the AITU mark (not part of the public firmware) */
-extern const lv_image_dsc_t aitu_mark_420, aitu_mark_118; /* drawn at these sizes from the vector: tools/aitu.py */
-#endif
-#define BADGE_FIRST profile.first /* set in the panel */
-#define BADGE_LAST profile.last
-
-static struct { lv_obj_t *box; int look; } bd; /* the look stays while the badge is closed */
-
-/* the AITU rings are round about the dot at (137, 120) of the 240 px mask: that dot goes to (cx, cy) */
-static void badge_mark(int size, int cx, int cy, uint32_t color)
-{
-#ifndef KEYPET_AITU
-    /* AI spark mark drawn at the requested size from its SDF outline */
-    static lv_draw_buf_t *marks[2];
-    lv_draw_buf_t **b = &marks[size == 118 ? 0 : 1];
-    if (!*b) {
-        *b = lv_draw_buf_create((uint32_t)size, (uint32_t)size, LV_COLOR_FORMAT_A8, 0);
-        if (!*b) return;
-        doodle_icon_mask(ICON_AI, (*b)->data, (int)(*b)->header.stride, size);
-    }
-    lv_obj_t *e = lv_image_create(bd.box);
-    lv_image_set_src(e, *b);
-    lv_obj_set_style_image_recolor(e, lv_color_hex(color), 0);
-    lv_obj_set_style_image_recolor_opa(e, LV_OPA_COVER, 0);
-    lv_obj_set_pos(e, cx - size / 2, cy - size / 2);
-#else
-    /* each size has its own mask made from the logo's vector: a scaled raster goes soft */
-    const lv_image_dsc_t *src = size == 118 ? &aitu_mark_118 : &aitu_mark_420;
-    int w = (int)src->header.w;
-    lv_obj_t *m = lv_image_create(bd.box);
-    lv_image_set_src(m, src);
-    lv_obj_set_style_image_recolor(m, lv_color_hex(color), 0);
-    lv_obj_set_style_image_recolor_opa(m, LV_OPA_COVER, 0);
-    lv_obj_set_pos(m, cx - 137 * w / 240, cy - 120 * w / 240);
-    if (w != size) lv_image_set_pivot(m, 137 * w / 240, 120 * w / 240), lv_image_set_scale(m, (uint32_t)(256 * size / w));
-#endif
-}
-
-static void badge_line(const char *text, const lv_font_t *font, uint32_t color, int y, int space)
-{
-    lv_obj_set_style_text_letter_space(th_text_at(bd.box, font, color, text, -1, y), space, 0);
-}
-
-static void badge_build(void)
-{
-    lv_obj_clean(bd.box);
-    const lv_font_t *big = th->big ? th->big : th->body;
-    if (bd.look == 0) { /* the name alone, on a dial */
-        if (TH_TERMINAL) {
-            static th_cell_t ring[72];
-            th_ring(ring, 72, 214, 5);
-            for (int i = 0; i < 72; i += 6) ring[i].color = th->mute;
-            th_cells(bd.box, ring, 72);
-        } else {
-            lv_obj_t *sc = lv_scale_create(bd.box);
-            lv_obj_set_size(sc, 444, 444);
-            lv_obj_center(sc);
-            lv_scale_set_mode(sc, LV_SCALE_MODE_ROUND_INNER);
-            lv_scale_set_angle_range(sc, 360);
-            lv_scale_set_rotation(sc, 270);
-            lv_scale_set_total_tick_count(sc, 61);
-            lv_scale_set_major_tick_every(sc, 5);
-            lv_scale_set_label_show(sc, false);
-            lv_obj_set_style_arc_width(sc, 0, 0);
-            lv_obj_set_style_length(sc, 7, LV_PART_ITEMS);
-            lv_obj_set_style_line_width(sc, 2, LV_PART_ITEMS);
-            lv_obj_set_style_line_color(sc, lv_color_hex(th->faint), LV_PART_ITEMS);
-            lv_obj_set_style_length(sc, 14, LV_PART_INDICATOR);
-            lv_obj_set_style_line_width(sc, 2, LV_PART_INDICATOR);
-            lv_obj_set_style_line_color(sc, lv_color_hex(th->dim), LV_PART_INDICATOR);
-        }
-        badge_line(BADGE_FIRST, big, th->text, 152, 2);
-        badge_line(BADGE_LAST, big, th->text, 224, 2);
-        th_box(bd.box, SCR / 2 - 40, 310, 80, 4, 0, th->accent);
-        if (profile.org[0]) badge_line(profile.org, th->tiny_bold, th->dim, 336, 6);
-    } else if (bd.look == 1) { /* the mark small on top, the name under it */
-        badge_mark(118, SCR / 2, 112, th->text);
-        badge_line(BADGE_FIRST, big, th->text, 204, 1);
-        badge_line(BADGE_LAST, big, th->text, 266, 1);
-        th_box(bd.box, SCR / 2 - 80, 350, 160, 2, 0, th->faint);
-        if (profile.org[0]) badge_line(profile.org, th->tiny_bold, th->accent, 366, 6);
-    } else { /* the mark faint behind the name */
-        badge_mark(420, SCR / 2, SCR / 2, th->faint);
-        badge_line(BADGE_FIRST, big, th->text, 164, 2);
-        badge_line(BADGE_LAST, big, th->text, 236, 2);
-        th_box(bd.box, SCR / 2 - 20, 320, 40, 4, 0, th->accent);
-    }
-}
-
-static void badge_next(void) { bd.look = (bd.look + 1) % 3, badge_build(); }
-static void badge_tap(lv_event_t *e) { (void)e; badge_next(); }
-
-static bool badge_button(int id)
-{
-    if (id != PIP_BTN_PWR) return false;
-    badge_next();
-    return true;
-}
-
-static void badge_open(lv_obj_t *scr)
-{
-    bd.box = th_box(scr, 0, 0, SCR, SCR, 0, 0);
-    lv_obj_set_style_bg_opa(bd.box, LV_OPA_TRANSP, 0);
-    lv_obj_add_flag(scr, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(scr, badge_tap, LV_EVENT_CLICKED, NULL);
-    badge_build();
-}
-
-/* ================= noise: a sound level meter for the studio, the colour says how quiet it is ================= */
-
-#define NZ_LO 20  /* the dial's range, dB */
-#define NZ_HI 100
-#define NZ_BARS 40 /* the last 20 s, a bar per half second */
-
-static const struct { float below; uint32_t color; const char *word; } nz_bands[] = {
-    {30, 0x34C759, "тишина"}, {40, 0x9BE15D, "тихо"}, {55, 0xFFD60A, "разговор"}, {70, 0xFF9F0A, "шумно"}, {999, 0xFF453A, "громко"},
-};
-
-static struct {
-    lv_obj_t *arc, *num, *unit, *word, *span, *bars;
-    th_cell_t cells[NZ_BARS];
-    lv_timer_t *timer;
-    float slow, peak, lo, hi, hist[NZ_BARS];
-    int n, ticks;
-} nz;
-
-static int nz_band(float db)
-{
-    int i = 0;
-    while (db >= nz_bands[i].below) i++;
-    return i;
-}
-
-static void nz_reset(void) { nz.lo = 999, nz.hi = 0, nz.n = 0, nz.slow = 0; }
-
-static void nz_update(lv_timer_t *t)
-{
-    (void)t;
-    if (!mic_on() || !audio_ctrl_mic_on()) return;
-    lv_obj_set_style_text_font(nz.num, th->digits, 0);
-    float db = mic_db();
-    nz.slow = nz.slow ? nz.slow + (db - nz.slow) * 0.1f : db; /* about a second: the number holds still enough to read */
-    nz.peak = fmaxf(nz.peak, db);
-    int b = nz_band(nz.slow);
-    uint32_t c = nz_bands[b].color;
-    lv_arc_set_value(nz.arc, (int32_t)fminf(NZ_HI, fmaxf(NZ_LO, db)));
-    lv_obj_set_style_arc_color(nz.arc, lv_color_hex(nz_bands[nz_band(db)].color), LV_PART_INDICATOR);
-    lv_label_set_text_fmt(nz.num, "%d", (int)lroundf(nz.slow));
-    lv_obj_set_style_text_color(nz.num, lv_color_hex(c), 0);
-    lv_label_set_text(nz.word, th_label(nz_bands[b].word));
-    lv_obj_set_style_text_color(nz.word, lv_color_hex(c), 0);
-    if (++nz.ticks % 5) return;
-    /* every half second: a bar of the loudest moment in it, and the session's quietest and loudest */
-    nz.lo = fminf(nz.lo, nz.slow), nz.hi = fmaxf(nz.hi, nz.peak);
-    memmove(nz.hist, nz.hist + 1, sizeof nz.hist - sizeof nz.hist[0]);
-    nz.hist[NZ_BARS - 1] = nz.peak, nz.peak = 0, nz.n++;
-    for (int i = 0; i < NZ_BARS; i++) {
-        float v = nz.hist[i];
-        int h = v > 0 ? 3 + (int)(fminf(1, fmaxf(0, (v - NZ_LO) / (NZ_HI - NZ_LO))) * 44) : 3;
-        nz.cells[i].y = (int16_t)(352 - h), nz.cells[i].h = (int16_t)h;
-        nz.cells[i].color = v > 0 ? nz_bands[nz_band(v)].color : th_off();
-    }
-    lv_obj_invalidate(nz.bars);
-    char s[48];
-    snprintf(s, sizeof s, "мин %d   макс %d", (int)lroundf(nz.lo), (int)lroundf(nz.hi));
-    lv_label_set_text(nz.span, th_label(s));
-}
-
-static void nz_tap(lv_event_t *e) { (void)e; nz_reset(), memset(nz.hist, 0, sizeof nz.hist), nz.ticks = 4, nz_update(NULL); }
-
-static void nz_close(void)
-{
-    if (nz.timer) lv_timer_delete(nz.timer), nz.timer = NULL;
-}
-
-static void nz_open(lv_obj_t *scr)
-{
-    nz_reset();
-    memset(nz.hist, 0, sizeof nz.hist);
-    nz.peak = 0, nz.ticks = 0;
-    /* the dial: 20..100 dB over three quarters of a turn, open at the bottom */
-    lv_obj_t *a = nz.arc = lv_arc_create(scr);
-    lv_obj_set_size(a, 420, 420);
-    lv_obj_center(a);
-    lv_obj_remove_flag(a, LV_OBJ_FLAG_CLICKABLE);
-    lv_arc_set_rotation(a, 135);
-    lv_arc_set_bg_angles(a, 0, 270);
-    lv_arc_set_range(a, NZ_LO, NZ_HI);
-    lv_arc_set_value(a, NZ_LO);
-    lv_obj_set_style_bg_opa(a, LV_OPA_TRANSP, LV_PART_KNOB);
-    lv_obj_set_style_pad_all(a, 0, LV_PART_KNOB);
-    lv_obj_set_style_arc_width(a, 10, 0);
-    lv_obj_set_style_arc_color(a, lv_color_hex(th->faint), 0);
-    lv_obj_set_style_arc_width(a, 10, LV_PART_INDICATOR);
-    lv_obj_set_style_arc_rounded(a, th->radius > 0, 0);
-    lv_obj_set_style_arc_rounded(a, th->radius > 0, LV_PART_INDICATOR);
-    bool m_ok = mic_on() && audio_ctrl_mic_on();
-    nz.num = th_text(scr, m_ok ? th->digits : th->body, th->text, m_ok ? "" : "--");
-    lv_obj_align(nz.num, LV_ALIGN_CENTER, 0, -50);
-    nz.unit = th_text(scr, th->small, th->dim, "");
-    lv_label_set_text(nz.unit, "дБ"); /* the unit keeps its case */
-    lv_obj_align(nz.unit, LV_ALIGN_CENTER, 0, 14);
-    nz.word = th_text(scr, th->body, th->dim, m_ok ? "" : audio_ctrl_mic_on() ? "нет микрофона" : "микр. выкл.");
-    lv_obj_align(nz.word, LV_ALIGN_CENTER, 0, 52);
-    for (int i = 0; i < NZ_BARS; i++) nz.cells[i] = (th_cell_t){(int16_t)(SCR / 2 - NZ_BARS * 6 / 2 + i * 6), 349, 4, 3, th_off()};
-    nz.bars = th_cells(scr, nz.cells, NZ_BARS);
-    nz.span = th_text(scr, th->tiny, th_mute(), "");
-    lv_obj_align(nz.span, LV_ALIGN_TOP_MID, 0, 364);
-    lv_obj_add_flag(scr, LV_OBJ_FLAG_CLICKABLE); /* a tap starts the min/max and the bars over */
-    lv_obj_add_event_cb(scr, nz_tap, LV_EVENT_SHORT_CLICKED, NULL);
-    nz.timer = lv_timer_create(nz_update, 100, NULL);
-    nz_update(NULL);
 }
 
 /* ================= style: pick a theme ================= */
@@ -1729,94 +1128,6 @@ static void e8_open(lv_obj_t *scr)
     lv_obj_add_event_cb(scr, e8_tap, LV_EVENT_CLICKED, NULL);
 }
 
-/* ================= heads or tails: tossed up, turning over, lands on one side ================= */
-
-static struct {
-    lv_obj_t *coin, *heads, *tails, *eyes[2], *word, *tally;
-    int face, turns, count[2];
-    float rest;
-    bool flying;
-} cn;
-
-static void cn_show(int face)
-{
-    lv_obj_set_flag(cn.heads, LV_OBJ_FLAG_HIDDEN, face != 0);
-    lv_obj_set_flag(cn.tails, LV_OBJ_FLAG_HIDDEN, face != 1);
-}
-
-static void cn_exec(void *o, int32_t v)
-{
-    (void)o;
-    float t = v / 1000.0f, th_ = t * cn.turns * 3.14159f;
-    /* up and down in an arc while it turns over: seen edge-on it is a thin line, past that the other side.
-       Squashed by its height, not a transform: a transform draws the coin into a layer every frame (~50 ms on the board) */
-    float k = fmaxf(0.06f, fabsf(cosf(th_)));
-    int h = (int)(200 * k);
-    lv_obj_set_height(cn.coin, h);
-    lv_obj_set_y(cn.coin, SCR / 2 - 20 - h / 2 - (int32_t)(120 * 4 * t * (1 - t)));
-    for (int i = 0; i < 2; i++) lv_obj_set_height(cn.eyes[i], (int32_t)fmaxf(2, 46 * k)), lv_obj_set_y(cn.eyes[i], (int32_t)(70 * k));
-    lv_obj_set_flag(cn.tails, LV_OBJ_FLAG_HIDDEN, true);
-    int face = (cn.face + (int)((th_ + 1.5708f) / 3.14159f)) & 1;
-    lv_obj_set_flag(cn.heads, LV_OBJ_FLAG_HIDDEN, face != 0);
-    lv_obj_set_flag(cn.tails, LV_OBJ_FLAG_HIDDEN, face != 1 || k < 0.6f); /* the one only once it reads */
-    if (face == 1) lv_obj_center(cn.tails);
-}
-
-static void cn_landed(lv_anim_t *a)
-{
-    (void)a;
-    cn.face = (cn.face + cn.turns) & 1, cn.flying = false;
-    cn_exec(NULL, 1000);
-    cn_show(cn.face);
-    cn.count[cn.face]++;
-    lv_label_set_text(cn.word, th_label(cn.face ? "решка" : "орёл"));
-    char s[48];
-    snprintf(s, sizeof s, "орёл %d   решка %d", cn.count[0], cn.count[1]);
-    lv_label_set_text(cn.tally, th_label(s));
-    voice_say(VOICE_TICK);
-}
-
-static void cn_toss(void)
-{
-    if (cn.flying) return;
-    cn.flying = true, cn.turns = (int)lv_rand(7, 12);
-    lv_label_set_text(cn.word, "");
-    lv_anim_t a;
-    lv_anim_init(&a);
-    lv_anim_set_var(&a, &cn);
-    lv_anim_set_exec_cb(&a, cn_exec);
-    lv_anim_set_values(&a, 0, 1000);
-    lv_anim_set_duration(&a, 1300);
-    lv_anim_set_completed_cb(&a, cn_landed);
-    lv_anim_start(&a);
-}
-
-static void cn_tap(lv_event_t *e) { (void)e; cn_toss(); }
-static bool cn_button(int id) { if (id != PIP_BTN_PWR) return false; cn_toss(); return true; }
-static void cn_imu(float ax, float ay, float az, float dt) { if (jolt(ax, ay, az, dt, &cn.rest)) watch_seen(), cn_toss(); }
-static void cn_close(void) { lv_anim_delete(&cn, cn_exec), cn.flying = false; }
-
-static void cn_open(lv_obj_t *scr)
-{
-    cn.rest = 0.5f, cn.flying = false;
-    lv_obj_t *c = cn.coin = th_box(scr, SCR / 2 - 100, SCR / 2 - 120, 200, 200, LV_RADIUS_CIRCLE, 0xD9A441);
-    lv_obj_set_style_border_width(c, 10, 0);
-    lv_obj_set_style_border_color(c, lv_color_hex(0xB07F2A), 0);
-    /* heads: stylized face; tails: a one */
-    cn.heads = th_box(c, 0, 0, 200, 200, 0, 0);
-    lv_obj_set_style_bg_opa(cn.heads, LV_OPA_TRANSP, 0);
-    for (int i = 0; i < 2; i++) cn.eyes[i] = th_box(cn.heads, 56 + i * 56, 70, 32, 46, LV_RADIUS_CIRCLE, 0x7A5517);
-    cn.tails = th_text(c, th->digits, 0x7A5517, "1");
-    lv_obj_center(cn.tails);
-    cn_show(cn.face);
-    cn.word = th_text(scr, th->body, th->text, "");
-    lv_obj_align(cn.word, LV_ALIGN_TOP_MID, 0, 330);
-    cn.tally = th_text(scr, th->tiny, th->dim, "");
-    lv_obj_align(cn.tally, LV_ALIGN_TOP_MID, 0, 374);
-    lv_obj_add_flag(scr, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(scr, cn_tap, LV_EVENT_CLICKED, NULL);
-}
-
 /* ================= a die in a cup: a shake drops it in, it knocks about and stops, then rises to show its face ================= */
 /* Looking down into a cup: x right, y down, d the depth below the rim (into the screen); faces toward you have normals
    with z < 0. Nearer is bigger: scale = (F + D_REST) / (F + d). The cube is drawn by hand into a small ARGB image
@@ -2107,24 +1418,11 @@ const app_t apps[] = {
     {.id = "ai", .name = "AI Чат", .icon = ICON_AI, .color = 0xBF5AF2, .open = app_ai_open, .close = app_ai_close, .button = app_ai_button, .awake = true},
     {.id = "wifi", .name = "Wi-Fi", .icon = ICON_WIFI, .color = 0x0A84FF, .open = app_wifi_open, .close = app_wifi_close, .button = app_wifi_button, .vertical = true, .awake = true},
     {.id = "weather", .name = "Погода", .icon = ICON_WEATHER, .color = 0x0A84FF, .open = app_weather_open, .close = app_weather_close, .button = app_weather_button, .awake = true},
-    {.id = "radar", .name = "Wi-Fi Радар", .icon = ICON_RADAR, .color = 0x30D158, .open = app_radar_open, .close = app_radar_close, .button = app_radar_button, .awake = true},
     {.id = "clock", .name = "Часы", .icon = ICON_CLOCK, .color = 0x0091FF, .open = clock_open, .close = clock_close},
-    {.id = "qr", .name = "Quick QR", .icon = ICON_QR, .color = 0x48484A, .open = qr_open, .close = qr_close, .awake = true},
-    {.id = "noise", .name = "Шумомер", .icon = ICON_NOISE, .color = 0x34C759, .open = nz_open, .close = nz_close, .awake = true},
-    {.id = "badge", .name = "Бейдж", .icon = ICON_BADGE, .color = 0x6D7CFF, .open = badge_open, .button = badge_button, .awake = true},
-    {.id = "timer", .name = "Таймер", .icon = ICON_TIMER, .color = 0xFF9230, .open = timer_open, .close = timer_close,
-     .button = timer_button, .awake = true},
     {.id = "stopwatch", .name = "Секундомер", .icon = ICON_STOPWATCH, .color = 0xFF4245, .open = sw_open, .close = sw_close,
      .button = sw_button, .awake = true},
-    {.id = "torch", .name = "Фонарик", .icon = ICON_TORCH, .color = 0xFFD600, .open = torch_open, .awake = true},
     {.id = "games", .name = "Игры", .icon = ICON_GAME, .color = 0xDB34F2, .open = games_open},
     {.id = "style", .name = "Стиль", .icon = ICON_THEME, .color = 0x3CD3FE, .open = style_open, .button = style_button},
-    {.id = "notify", .name = "Уведомления", .icon = ICON_BELL, .color = 0xFF375F, .open = phone_notify_open, .close = phone_notify_close,
-     .button = phone_notify_button, .vertical = true},
-    {.id = "music", .name = "Музыка", .icon = ICON_MUSIC, .color = 0xFF375F, .open = phone_music_open, .close = phone_music_close,
-     .button = phone_music_button, .vertical = true},
-    {.id = "camera", .name = "Камера", .icon = ICON_CAMERA, .color = 0x30D158, .open = phone_camera_open, .close = phone_camera_close,
-     .button = phone_camera_button, .awake = true},
     {.id = "bt", .name = "Bluetooth", .icon = ICON_BT, .color = 0x0A84FF, .open = phone_bt_open, .close = phone_bt_close},
     /* the games, listed by "games" and not in the menu */
     {.id = "ball", .name = "Шарик", .icon = ICON_GAME, .color = 0xDB34F2, .open = game_open, .close = game_close, .imu = game_imu,
@@ -2132,14 +1430,12 @@ const app_t apps[] = {
     {.id = "xo", .name = "Крестики-нолики", .icon = ICON_XO, .open = xo_open, .close = xo_close, .group = "games"},
     {.id = "eight", .name = "Шар-восьмёрка", .icon = ICON_EIGHT, .open = e8_open, .close = e8_close, .imu = e8_imu, .button = e8_button,
      .group = "games"},
-    {.id = "coin", .name = "Монетка", .icon = ICON_COIN, .open = cn_open, .close = cn_close, .imu = cn_imu, .button = cn_button,
-     .group = "games"},
     {.id = "dice", .name = "Кубик", .icon = ICON_DICE, .open = dc_open, .close = dc_close, .imu = dc_imu, .button = dc_button,
      .group = "games"},
     {.id = "maze", .name = "Лабиринт", .icon = ICON_MAZE, .open = mz_open, .close = mz_close, .imu = mz_imu, .button = mz_button,
      .group = "games"},
 };
 const int app_total = sizeof apps / sizeof apps[0];
-const int app_count = app_total - 6; /* the games above are not in the menu */
+const int app_count = app_total - 5; /* the games above are not in the menu */
 
-void apps_init(void) { lv_timer_create(timer_watch, 250, NULL); }
+void apps_init(void) {}

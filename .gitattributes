@@ -1,0 +1,8 @@
+* text=auto eol=lf
+
+*.bat text eol=crlf
+*.bin binary
+*.elf binary
+*.map binary
+
+docs/firmware/firmware.js linguist-generated=true

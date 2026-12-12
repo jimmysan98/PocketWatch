@@ -8,3 +8,19 @@ tools/__pycache__/
 backup/
 private/
 .DS_Store
+Thumbs.db
+Desktop.ini
+
+# Local editor and IDE settings
+.idea/
+.vscode/
+*.suo
+*.user
+*.swp
+*.swo
+
+# Local credentials and diagnostic output
+.env
+.env.*
+!.env.example
+*.log

@@ -14,6 +14,7 @@
   color-scheme:dark;
 }
 *{box-sizing:border-box}
+[hidden]{display:none!important}
 html,body{margin:0}
 body{background:var(--bg);color:var(--text);font:15px/1.5 var(--sans)}
 a{color:var(--blue)}
@@ -44,7 +45,7 @@ a{color:var(--blue)}
 .watch-rings i:nth-child(3){background:#FF375F}
 .watch-sub{font:500 11px/1 var(--mono);color:var(--dim)}
 
-.status{display:flex;gap:8px;align-items:center;font-weight:600}
+.status{display:flex;gap:8px;align-items:center;font-weight:600;overflow-wrap:anywhere}
 .dot{width:10px;height:10px;border-radius:50%;background:var(--bad);flex:none}
 .linked .dot{background:var(--good);box-shadow:0 0 0 4px color-mix(in srgb,var(--good) 22%,transparent)}
 .facts{width:100%;display:grid;grid-template-columns:auto 1fr;gap:5px 12px;font-size:13px;margin:0}
@@ -65,10 +66,14 @@ main{min-width:0}
 .cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
 .wide{grid-column:1/-1}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:20px;display:flex;flex-direction:column;gap:12px;min-width:0}
-.card h3{font:600 12px/1 var(--mono);margin:0;color:var(--dim);text-transform:uppercase;letter-spacing:.1em}
+.card h3{font:600 12px/1.45 var(--mono);margin:0;color:var(--dim);text-transform:uppercase;letter-spacing:.08em}
 .card h3 b{color:var(--acc);font-weight:600}
 .muted{color:var(--dim);font-size:13px;margin:0;line-height:1.45}
 .notice{border:1px solid #5a221e;background:#201010;color:#ffb4ae;border-radius:14px;padding:12px 16px;margin:0 0 16px}
+#notice{position:sticky;top:10px;z-index:5;display:flex;align-items:center;justify-content:space-between;gap:10px;overflow-wrap:anywhere}
+#dismiss{padding:4px 10px;min-height:32px}
+#batChart{width:100%;height:128px;background:#101010;border-radius:12px}
+#batState{color:var(--cyan)}
 
 button{
   font:600 14px var(--sans);border-radius:12px;padding:10px 16px;border:1px solid var(--line);
@@ -89,10 +94,12 @@ input[type=text],input[type=password],input[type=number],input[type=url],select{
 }
 input:focus,select:focus{border-color:var(--blue);outline:none}
 input[type=range]{width:100%;accent-color:var(--acc)}
-.fields{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.fields>*,.device,.rail{min-width:0}
+.ai-reply,.kv-item,.muted{overflow-wrap:anywhere}
 .fields3{display:grid;grid-template-columns:1.2fr 1fr 1fr;gap:12px}
 .pass-wrap{position:relative;display:flex;align-items:center}
-.pass-wrap input{padding-right:64px}
+.pass-wrap input[type=password],.pass-wrap input[type=text]{padding-right:92px}
 .pass-wrap button{position:absolute;right:4px;min-height:34px;padding:4px 10px;font-size:12px;border-radius:8px}
 .saved{color:var(--good);font-size:13px;font-weight:600;opacity:0;transition:opacity .25s}
 .saved.show{opacity:1}
@@ -102,22 +109,17 @@ input[type=range]{width:100%;accent-color:var(--acc)}
   font-size:13px;color:var(--text);min-height:42px;white-space:pre-wrap
 }
 .ai-reply.empty{color:var(--dim)}
-
-/* бейдж */
-.badge{display:grid;grid-template-columns:minmax(0,1fr) 150px;gap:20px;align-items:center}
-.preview{
-  width:150px;aspect-ratio:1;border-radius:50%;background:#000;border:4px solid #202020;
-  display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:16px;overflow:hidden
+.lbl-row{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 5px}
+.lbl-row label{margin:0}
+.pill{
+  font:600 11px/1 var(--mono);padding:3px 8px;border-radius:999px;
+  border:1px solid var(--line);color:var(--dim);background:#101010
 }
-.preview .spark{width:24px;height:24px;margin-bottom:6px;color:var(--purple)}
-.preview b{font:700 16px/1.1 var(--sans);max-width:100%;overflow-wrap:anywhere}
-.preview small{font:600 9px var(--mono);color:var(--acc);letter-spacing:.12em;text-transform:uppercase;margin-top:6px}
-
-/* QR-ссылки */
-.links{display:grid;gap:8px}
-.link{display:grid;grid-template-columns:28px minmax(0,1fr) minmax(0,1fr) minmax(0,2.2fr);gap:8px;align-items:center}
-.link .n{font:600 13px var(--mono);color:var(--dim);text-align:center}
-.link.head-row span{font-size:12px;color:var(--dim)}
+.pill.ok{
+  color:var(--good);
+  border-color:color-mix(in srgb,var(--good) 45%,transparent);
+  background:color-mix(in srgb,var(--good) 12%,transparent)
+}
 
 .range{display:flex;align-items:center;gap:12px}
 .range output{font:600 13px var(--mono);min-width:44px;text-align:right;font-variant-numeric:tabular-nums}
@@ -136,7 +138,7 @@ input[type=range]{width:100%;accent-color:var(--acc)}
 .steps{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;counter-reset:s;margin:0;padding:0;list-style:none}
 .steps li{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:18px;counter-increment:s}
 .steps li:before{content:counter(s);display:grid;place-items:center;width:28px;height:28px;border-radius:50%;background:var(--acc);color:#000;font:700 14px var(--mono);margin-bottom:10px}
-.steps b{display:block;margin-bottom:3px}
+.steps li>b{display:block;margin-bottom:3px}
 .flashbox{display:grid;grid-template-columns:auto minmax(0,1fr);gap:20px;align-items:center}
 .bar{height:10px;background:#242428;border-radius:5px;overflow:hidden}
 .bar i{display:block;height:100%;width:0;background:var(--acc);transition:width .2s}
@@ -149,7 +151,7 @@ details p{margin:8px 0 0}
 .kv-item span{display:block;font:500 11px var(--mono);color:var(--dim);text-transform:uppercase}
 .kv-item b{display:block;font:600 16px/1.3 var(--mono);margin-top:4px;font-variant-numeric:tabular-nums}
 
-@media (max-width:1100px){.link{grid-template-columns:28px 1fr 1fr}.link input[type=url]{grid-column:2/-1}.link.head-row{display:none}.kv{grid-template-columns:repeat(2,1fr)}}
+@media (max-width:1100px){.kv{grid-template-columns:repeat(2,1fr)}}
 @media (max-width:900px){
   .app{grid-template-columns:1fr;padding:16px}
   .rail{position:static}
@@ -161,14 +163,26 @@ details p{margin:8px 0 0}
   nav button.on{box-shadow:inset 0 -3px 0 var(--acc)}
   .cards,.steps,.fields3{grid-template-columns:1fr}
 }
-@media (max-width:520px){.fields,.flashbox{grid-template-columns:1fr}.badge{grid-template-columns:1fr;justify-items:center}.badge>div{width:100%}}
+@media (min-width:901px) and (max-width:1090px){.cards,.steps{grid-template-columns:1fr}}
+@media (max-width:620px){
+  .fields,.flashbox{grid-template-columns:1fr}
+  .app{gap:16px;padding:12px 12px 32px}
+  .card,.device{padding:16px}
+  .device .facts{min-width:142px}
+  .status{order:1;width:100%}.connect{order:2}
+  .rail{gap:12px}.brand span{font-size:10px}
+  .head h2{font-size:23px}.head{margin-bottom:14px}
+  .kv-item b{font-size:14px}
+  nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+  nav button{padding:6px 4px;justify-content:center;font-size:12px}
+}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 </style>
 </head>
 <body>
 <div class="app">
   <aside class="rail">
-    <div class="brand"><h1>PocketWatch</h1><span>watchOS · ESP32-S3</span></div>
+    <div class="brand"><h1>PocketWatch</h1><span>ESP32-S3</span></div>
 
     <div class="device">
       <div class="screen" aria-hidden="true">
@@ -177,7 +191,7 @@ details p{margin:8px 0 0}
         <div class="watch-rings"><i></i><i></i><i></i></div>
         <div class="watch-sub" id="wSub">OFFLINE</div>
       </div>
-      <div class="status"><span class="dot"></span><span id="state">Не подключены</span></div>
+      <div class="status" role="status"><span class="dot"></span><span id="state">Не подключены</span></div>
       <dl class="facts">
         <dt>Экран</dt><dd id="scr">—</dd>
         <dt>Батарея</dt><dd id="bat">—</dd>
@@ -187,6 +201,7 @@ details p{margin:8px 0 0}
       <div class="connect">
         <button class="main" id="usb">Подключить по кабелю</button>
         <button id="ble">По Bluetooth (BLE)</button>
+        <button id="disconnect" hidden>Отключить часы</button>
       </div>
     </div>
 
@@ -200,6 +215,7 @@ details p{margin:8px 0 0}
   </aside>
 
   <main>
+    <div class="notice" id="notice" role="alert" hidden><span id="message"></span><button id="dismiss" aria-label="Закрыть сообщение">×</button></div>
     <div class="notice" id="nobrowser" hidden>
       Этот браузер не поддерживает Web Serial. Откройте страницу в <b>Google Chrome</b> или <b>Microsoft Edge</b>.
     </div>
@@ -208,7 +224,7 @@ details p{margin:8px 0 0}
     <section data-tab="settings">
       <div class="head"><div>
         <h2>Настройки часов</h2>
-        <p id="needlink">Подключите PocketWatch по кабелю или Bluetooth — текущие параметры загрузятся автоматически и сохранятся в NVS часов.</p>
+        <p id="needlink">Подключите часы по USB или Bluetooth, чтобы загрузить настройки.</p>
       </div></div>
 
       <div class="cards">
@@ -222,47 +238,99 @@ details p{margin:8px 0 0}
               <button type="button" id="toggleWifiPass">Показать</button>
             </div>
           </div>
-          <p class="muted">Wi-Fi включается по требованию (для AI, погоды или радара) и отключается во сне для экономии заряда.</p>
+          <p class="muted">Wi-Fi включается по требованию (для AI-ассистента, погоды и SNTP) и отключается во сне для экономии заряда.</p>
           <div class="row"><button class="main" id="saveWifi">Сохранить Wi-Fi</button><span class="saved" id="savedWifi">Отправлено</span></div>
         </div>
 
         <div class="card">
-          <h3>DeepSeek AI <b>· голосовой агент</b></h3>
-          <div>
-            <label for="aiKey">API Key (sk-...)</label>
-            <div class="pass-wrap">
-              <input type="password" id="aiKey" maxlength="95" placeholder="sk-...">
-              <button type="button" id="toggleAiKey">Показать</button>
-            </div>
-          </div>
-          <div class="row"><button class="blue" id="saveAiKey">Сохранить ключ</button><span class="saved" id="savedKey">Сохранено</span></div>
-          <div style="border-top:1px solid var(--line);padding-top:12px">
-            <label for="aiAsk">Быстрый тестовый вопрос (откроет AI Чат на часах)</label>
-            <div class="row">
-              <input type="text" id="aiAsk" maxlength="250" placeholder="Какая столица Узбекистана?" style="flex:1;min-width:180px">
-              <button id="sendAiAsk">Спросить</button>
-            </div>
-          </div>
-          <div class="ai-reply empty" id="aiReply">Ответ DeepSeek появится здесь...</div>
-        </div>
-
-        <div class="card wide">
-          <h3>Погода <b>· Open-Meteo HTTPS + Android BLE</b></h3>
-          <div class="fields3">
-            <div><label for="wCity">Город</label><input type="text" id="wCity" maxlength="31" value="Ташкент" placeholder="Ташкент"></div>
+          <h3>Погода <b>· Open-Meteo и Android</b></h3>
+          <div><label for="wCity">Город</label><input type="text" id="wCity" maxlength="31" value="Ташкент" placeholder="Ташкент"></div>
+          <div class="fields">
             <div><label for="wLat">Широта</label><input type="text" id="wLat" value="41.3111" placeholder="41.3111"></div>
             <div><label for="wLon">Долгота</label><input type="text" id="wLon" value="69.2797" placeholder="69.2797"></div>
           </div>
+          <p class="muted">При подключении часов текущая погода также подгружается из браузера автоматически.</p>
           <div class="row"><button class="blue" id="saveWeather">Обновить погоду</button><span class="saved" id="savedWeather">Координаты обновлены</span></div>
+        </div>
+
+        <div class="card wide">
+          <h3>DeepSeek AI и голосовой ввод <b>(STT)</b></h3>
+          <div class="fields">
+            <div>
+              <div class="lbl-row">
+                <label for="aiKey">DeepSeek API Key (sk-...)</label>
+                <span class="pill" id="aiKeyBadge">Не задан</span>
+              </div>
+              <div class="pass-wrap">
+                <input type="password" id="aiKey" maxlength="127" placeholder="sk-...">
+                <button type="button" id="toggleAiKey">Показать</button>
+              </div>
+              <div class="row" style="margin-top:10px">
+                <button class="blue" id="saveAiKey">Сохранить ключ</button>
+                <span class="saved" id="savedKey">Сохранено</span>
+              </div>
+            </div>
+
+            <div>
+              <div class="lbl-row">
+                <label for="sttKey">STT Key (Deepgram Nova-3 или Groq gsk_...)</label>
+                <span class="pill" id="sttKeyBadge">Не задан</span>
+              </div>
+              <div class="pass-wrap">
+                <input type="password" id="sttKey" maxlength="127" placeholder="Deepgram API Key или gsk_...">
+                <button type="button" id="toggleSttKey">Показать</button>
+              </div>
+              <div class="row" style="margin-top:10px">
+                <button class="blue" id="saveSttKey">Сохранить ключ</button>
+                <span class="saved" id="savedSttKey">Сохранено</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="fields" style="border-top:1px solid var(--line);padding-top:12px">
+            <div>
+              <label for="sttModel">Модель STT</label>
+              <div class="row">
+                <input type="text" id="sttModel" maxlength="63" placeholder="nova-3" style="flex:1;min-width:160px">
+                <button id="saveSttModel">Сохранить модель</button>
+                <span class="saved" id="savedSttModel">Сохранено</span>
+              </div>
+            </div>
+
+            <div>
+              <label for="sttUrl">STT URL (опционально)</label>
+              <div class="row">
+                <input type="url" id="sttUrl" maxlength="191" placeholder="Авто (Deepgram Nova-3 / Groq)" style="flex:1;min-width:160px">
+                <button id="saveSttUrl">Сохранить URL</button>
+                <span class="saved" id="savedSttUrl">Сохранено</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="toggle" style="border-top:1px solid var(--line);padding-top:12px">
+            <div>Режим сложных задач (DeepSeek R1)<small>deepseek-reasoner для сложных задач по математике и физике (дольше, до 65 с)</small></div>
+            <label class="switch"><input type="checkbox" id="aiReasoner" aria-label="Режим сложных задач DeepSeek R1"><span></span></label>
+          </div>
+
+          <div style="border-top:1px solid var(--line);padding-top:12px">
+            <label for="aiAsk">Вопрос для AI-чата на часах · до 255 байт</label>
+            <div class="row">
+              <input type="text" id="aiAsk" maxlength="255" placeholder="Формула закона Ома для полной цепи" style="flex:1;min-width:160px">
+              <button class="main" id="sendAiAsk">Спросить</button>
+              <button type="button" id="aiClear">Очистить историю</button>
+              <span class="saved" id="savedAiClear">Очищено</span>
+            </div>
+          </div>
+          <div class="ai-reply empty" id="aiReply" aria-live="polite">Текстовый ответ DeepSeek появится здесь...</div>
         </div>
 
         <div class="card">
           <h3>Звук и питание</h3>
-          <div class="toggle"><div>Микрофон (ES7210)<small>аппаратный mute микрофона для AI-чата и шумомера</small></div>
+          <div class="toggle"><div>Микрофон (ES7210)<small>разрешение записи речи (открывается только на время голосового ввода в AI)</small></div>
             <label class="switch"><input type="checkbox" id="mic" checked aria-label="Микрофон"><span></span></label></div>
-          <div class="toggle"><div>Звук / Динамик (ES8311)<small>голосовые ответы, будильник таймера, отклик меню и радара</small></div>
-            <label class="switch"><input type="checkbox" id="spk" checked aria-label="Звук и динамик"><span></span></label></div>
-          <div class="toggle"><div>Режим ЭКО<small>яркость ≤ 40%, автосон 15 с, 30 FPS, BLE quiet во сне (также авто при ≤ 15%)</small></div>
+          <div class="toggle"><div>Звук / Динамик (ES8311)<small>системные сигналы часов (по умолчанию выключен; ответы AI выводятся текстом)</small></div>
+            <label class="switch"><input type="checkbox" id="spk" aria-label="Звук и динамик"><span></span></label></div>
+          <div class="toggle"><div>Режим ЭКО<small>Ограничивает яркость до 55% и автосон до 30 секунд. Включается автоматически при заряде 15% и ниже.</small></div>
             <label class="switch"><input type="checkbox" id="eco" aria-label="Режим ЭКО"><span></span></label></div>
           <div><label for="vol">Громкость динамика</label>
             <div class="range"><input type="range" id="vol" min="0" max="100" step="5" value="75"><output id="volOut">75%</output></div></div>
@@ -282,15 +350,8 @@ details p{margin:8px 0 0}
           <h3>Оформление и Android</h3>
           <div><label for="theme">Тема интерфейса</label>
             <select id="theme">
-              <option value="2">Apple Watch (watchOS, соты)</option>
               <option value="1">Приборка (список, оранжевый акцент)</option>
-              <option value="3">Диагностика (ретро-терминал)</option>
-            </select></div>
-          <div><label for="privacy">Уведомления с Android</label>
-            <select id="privacy">
-              <option value="1">Скрыто: видно приложение и время, текст при открытии</option>
-              <option value="0">Открыто: показывать текст сразу</option>
-              <option value="2">Выключены: не принимать уведомления</option>
+              <option value="3">Диагностика (список, ретро-терминал)</option>
             </select></div>
           <div><label for="tz">Часовой пояс (UTC)</label>
             <div class="row">
@@ -299,43 +360,14 @@ details p{margin:8px 0 0}
                 <option value="180">UTC+3 (Москва / Стамбул)</option>
                 <option value="240">UTC+4 (Дубай / Баку)</option>
                 <option value="300" selected>UTC+5 (Ташкент / Екатеринбург)</option>
-                <option value="360">UTC+6 (Алматы / Бишкек)</option>
+                <option value="360">UTC+6 (Бишкек)</option>
                 <option value="420">UTC+7 (Новосибирск / Бангкок)</option>
               </select>
               <button type="button" id="syncTime">Синхр. время</button>
             </div>
           </div>
-          <p class="muted">Время и часовой пояс автоматически синхронизируются с ПК при подключении и по Wi-Fi (SNTP).</p>
+          <p class="muted">При подключении часы берут время и часовой пояс с компьютера. По Wi-Fi обновляется только время.</p>
           <p class="muted"><b style="color:var(--text)">Подключение Android:</b> в настройках Bluetooth телефона выберите устройство <b>PocketWatch</b>.</p>
-        </div>
-
-        <div class="card wide">
-          <h3>Бейдж</h3>
-          <div class="badge">
-            <div>
-              <div class="fields">
-                <div><label for="first">Первая строка (имя)</label><input type="text" id="first" maxlength="30" placeholder="Pocket"></div>
-                <div><label for="last">Вторая строка (фамилия)</label><input type="text" id="last" maxlength="30" placeholder="Watch"></div>
-              </div>
-              <div style="margin-top:12px"><label for="org">Подпись внизу (опционально)</label><input type="text" id="org" maxlength="22" placeholder="ESP32-S3"></div>
-              <div class="row" style="margin-top:14px"><button class="main" id="saveName">Сохранить бейдж</button><span class="saved" id="savedName">Сохранено</span></div>
-            </div>
-            <div class="preview" aria-label="Предпросмотр бейджа">
-              <svg class="spark" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                <path d="M12 2L14.4 9.6L22 12L14.4 14.4L12 22L9.6 14.4L2 12L9.6 9.6Z"/>
-              </svg>
-              <b id="pvFirst">Pocket</b><b id="pvLast">Watch</b><small id="pvOrg">ESP32-S3</small>
-            </div>
-          </div>
-        </div>
-
-        <div class="card wide">
-          <h3>QR-визитка (Quick QR) <b>· до четырёх ссылок</b></h3>
-          <p class="muted">Отображаются в виде QR-кодов на экране часов, переключаются свайпом. Ссылки Telegram и Instagram получают фирменный значок.</p>
-          <div class="links" id="links">
-            <div class="link head-row"><span></span><span>Название</span><span>Подпись</span><span>Ссылка</span></div>
-          </div>
-          <div class="row"><button class="main" id="saveLinks">Сохранить ссылки</button><span class="saved" id="savedLinks">Сохранено</span></div>
         </div>
       </div>
     </section>
@@ -344,7 +376,7 @@ details p{margin:8px 0 0}
     <section data-tab="flash" hidden>
       <div class="head"><div>
         <h2>Прошить или обновить PocketWatch</h2>
-        <p id="fwinfo"></p>
+        <p id="fwinfo" role="status">Загрузка пакета прошивки…</p>
       </div></div>
       <div class="cards">
         <ol class="steps wide">
@@ -353,11 +385,12 @@ details p{margin:8px 0 0}
           <li><b>Дождитесь перезагрузки</b><span class="muted">Не отключайте кабель, пока полоска прогресса не дойдёт до 100%.</span></li>
         </ol>
         <div class="card wide">
+          <p id="flashBle" class="muted" hidden>Для прошивки отключите Bluetooth и подключите часы по USB.</p>
           <div class="flashbox">
-            <button class="main" id="flash">Прошить</button>
+            <button class="main" id="flash" disabled>Прошить</button>
             <div>
               <div class="bar"><i id="prog"></i></div>
-              <p id="flashState" class="muted" style="margin-top:8px">Wi-Fi, ключ DeepSeek, настройки и сопряжения Android в NVS при обновлении сохраняются.</p>
+              <p id="flashState" role="status" class="muted" style="margin-top:8px">Настройки Wi-Fi, ключи AI и STT и сопряжения Android сохраняются при обновлении. Для загрузки прошивальщика нужен интернет.</p>
             </div>
           </div>
           <details class="muted"><summary>Не получается прошить?</summary>
@@ -383,7 +416,6 @@ details p{margin:8px 0 0}
             <div class="kv-item"><span>Батарея / ЭКО</span><b id="dBat">—</b></div>
             <div class="kv-item"><span>Internal RAM</span><b id="dRam">—</b></div>
             <div class="kv-item"><span>PSRAM</span><b id="dPsram">—</b></div>
-            <div class="kv-item"><span>Шаги</span><b id="dSteps">—</b></div>
             <div class="kv-item"><span>Микрофон</span><b id="dMic">—</b></div>
             <div class="kv-item"><span>Wi-Fi / Android</span><b id="dNet">—</b></div>
             <div class="kv-item"><span>AI Агент</span><b id="dAi">—</b></div>
@@ -391,18 +423,19 @@ details p{margin:8px 0 0}
         </div>
 
         <div class="card">
-          <h3>Лог батареи</h3>
-          <p class="muted">Часы каждую минуту записывают напряжение и заряд в flash-память (~17 часов). Зарядите до 100%, отключите кабель, затем скачайте CSV для анализа автономности.</p>
+          <h3>Журнал батареи</h3>
+          <p class="muted">Часы записывают заряд, напряжение и время работы экрана раз в минуту. В памяти помещается до 1024 записей. При выгрузке здесь появится график заряда.</p>
+          <canvas id="batChart" width="800" height="240" role="img" aria-label="Заряд батареи по минутам" hidden></canvas>
+          <p class="muted" id="batState" role="status"></p>
           <div class="row">
             <button class="main" id="batGet">Скачать CSV</button>
             <button id="batClear">Очистить лог</button>
-            <span class="saved" id="batState"></span>
           </div>
         </div>
 
         <div class="card">
           <h3>Консоль разработчика</h3>
-          <p class="muted">Откроет <code>debug.html</code> в новой вкладке (текущий USB-порт будет освобождён для консоли): графики памяти/шума, запуск приложений и терминал команд.</p>
+          <p class="muted">Панель отключится от часов и откроет консоль в новой вкладке. В ней можно следить за памятью и зарядом, запускать приложения и отправлять команды.</p>
           <div class="row"><button class="blue" id="openDebug">Открыть debug.html</button></div>
         </div>
       </div>
@@ -410,103 +443,209 @@ details p{margin:8px 0 0}
   </main>
 </div>
 
-<script src="firmware/firmware.js"></script>
+<script src="watch-link.js"></script>
 <script type="module">
 const $ = id => document.getElementById(id);
 const PM_NAMES = ['ACTIVE', 'DIMMED', 'SLEEP', 'ECO', 'CRITICAL'];
-const AI_NAMES = ['OFF', 'CONNECTING', 'READY', 'LISTENING', 'THINKING', 'SPEAKING', 'ERROR'];
+const AI_NAMES = ['Выкл', 'Подключение', 'Готов', 'Слушаю', 'Думаю', 'Ошибка'];
 
 if (!('serial' in navigator)) $('nobrowser').hidden = false;
 if (!('bluetooth' in navigator)) $('ble').hidden = true;
 
-const fw = window.PIP_FIRMWARE;
-$('fwinfo').textContent = fw
-  ? `В пакете прошивка v${fw.version} от ${fw.built} (${fw.parts.length} частей).`
-  : 'Файл прошивки не найден (docs/firmware/firmware.js). Соберите прошивку и запустите tools/pack_web.py.';
-if (!fw) $('flash').disabled = true;
+const enc = new TextEncoder();
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+const link = new WatchLink(onLine, disconnected, notify);
+const send = c => link.send(c);
+let fw = null, loading = false, flashing = false, busy = false;
+let cfg = null, alive = 0, responding = false, weather = null;
+let askTimer, timeResyncTimer, timeResyncAttempts = 0;
+const pending = new Map();
+let battery = null;
 
-/* локальные часы в превью до получения @S */
+function notify(message) {
+  $('message').textContent = message;
+  $('notice').hidden = false;
+}
+$('dismiss').onclick = () => $('notice').hidden = true;
+
+function loadFirmware() {
+  if (fw || loading) return;
+  loading = true;
+  const script = document.createElement('script');
+  script.src = 'firmware/firmware.js';
+  script.onload = script.onerror = () => {
+    loading = false;
+    const pkg = window.PIP_FIRMWARE;
+    if (pkg?.parts?.length) {
+      fw = pkg;
+      $('fwinfo').textContent = `Версия ${pkg.version} от ${pkg.built} · ${pkg.parts.length} раздела`;
+    } else {
+      $('fwinfo').textContent = 'Пакет не найден. Проверьте docs/firmware/firmware.js и откройте вкладку ещё раз.';
+      script.remove();
+    }
+    controls();
+  };
+  document.head.append(script);
+}
+
+function controls() {
+  const ready = link.session?.ready && responding && !flashing && !busy;
+  $('usb').hidden = !!link.session?.ready;
+  $('ble').hidden = !navigator.bluetooth || !!link.session?.ready;
+  $('usb').disabled = !navigator.serial || busy || flashing;
+  $('ble').disabled = busy || flashing;
+  $('disconnect').hidden = !link.session?.ready;
+  $('disconnect').disabled = busy || flashing;
+  $('flash').disabled = !fw || !navigator.serial || busy || flashing || !!battery || pending.size > 0 || link.kind === 'BLE';
+  $('openDebug').disabled = busy || flashing;
+  $('batGet').disabled = $('batClear').disabled = !ready || !!battery;
+  document.querySelectorAll('section[data-tab="settings"] :is(button,input,select)').forEach(el => {
+    el.disabled = !ready || !cfg;
+  });
+  $('flashBle').hidden = link.kind !== 'BLE';
+}
+
+function state(text, on) {
+  $('state').textContent = text;
+  document.body.classList.toggle('linked', on);
+  responding = on;
+  controls();
+}
+
+function markAlive() {
+  alive = Date.now();
+  if (!responding && link.session?.ready && !flashing) {
+    state(link.kind === 'USB' ? 'Подключены по кабелю' : 'Подключены по Bluetooth', true);
+  }
+}
+
+function localTime() {
+  $('wTime').textContent = new Date().toTimeString().slice(0, 5);
+}
+
+function disconnected(reason) {
+  clearInterval(askTimer);
+  resetTimeSync();
+  weather?.abort();
+  for (const item of pending.values()) clearTimeout(item.timer);
+  pending.clear();
+  if (battery) clearTimeout(battery.timer);
+  battery = null;
+  $('batChart').hidden = true;
+  $('batState').textContent = '';
+  $('aiReply').textContent = 'Текстовый ответ DeepSeek появится здесь...';
+  $('aiReply').classList.add('empty');
+  $('aiAsk').value = '';
+  cfg = null;
+  alive = 0;
+  for (const id of ['ver','scr','bat','net','dPm','dBat','dRam','dPsram','dMic','dNet','dAi']) $(id).textContent = '—';
+  for (const id of ['wifiPass','aiKey','sttKey']) {
+    $(id).value = '';
+    $(id).type = 'password';
+  }
+  for (const id of ['toggleWifiPass','toggleAiKey','toggleSttKey']) $(id).textContent = 'Показать';
+  for (const id of ['aiKeyBadge','sttKeyBadge']) setBadge(id, false);
+  $('needlink').textContent = 'Подключите часы по USB или Bluetooth, чтобы загрузить настройки.';
+  $('wDate').textContent = 'WATCH';
+  $('wSub').textContent = 'OFFLINE';
+  localTime();
+  state(reason, false);
+}
+
+async function connect(kind) {
+  busy = true;
+  controls();
+  $('notice').hidden = true;
+  try {
+    await link.connect(kind);
+    alive = Date.now();
+    state('Ожидание ответа часов…', false);
+    if (!await syncWatchTime()) return;
+    let attempts = 0;
+    askTimer = setInterval(() => {
+      if (cfg || !link.session?.ready || flashing || ++attempts >= 8) {
+        clearInterval(askTimer);
+        if (!cfg && link.session?.ready && !flashing) notify('Часы не прислали настройки. Переподключите устройство.');
+      } else send('config');
+    }, 1000);
+    await send('config');
+  } catch (error) {
+    if (error.name !== 'NotFoundError') notify(kind + ' · ' + error.message);
+  } finally { busy = false; controls(); }
+}
+
+$('usb').onclick = () => connect('USB');
+$('ble').onclick = () => connect('BLE');
+$('disconnect').onclick = () => link.close();
+window.addEventListener('pagehide', () => link.close());
+localTime();
+controls();
 setInterval(() => {
-  if (!alive) {
-    const d = new Date();
-    $('wTime').textContent = d.toTimeString().slice(0, 5);
+  if (!link.session?.ready) localTime();
+  else if (!flashing && alive && Date.now() - alive > 5000) {
+    alive = 0;
+    state('Часы не отвечают', false);
   }
 }, 1000);
 
-/* ---------- Связь: Web Serial (0x303a) или Web Bluetooth (PocketWatch) ---------- */
-let port = null, reader = null, ble = null, bleq = Promise.resolve(), alive = 0, cfg = null, weatherSyncedThisConn = false, timeResyncAttempts = 0, timeResyncTimer = null;
-const enc = new TextEncoder();
-
-async function syncWatchTime(withTz = true) {
-  const unix = Math.floor(Date.now() / 1000);
-  const tz = withTz ? -new Date().getTimezoneOffset() : parseInt($('tz').value, 10);
-  await send(`time ${unix} ${tz}`);
-  if ($('tz')) $('tz').value = String(tz);
+function selectTimezone(tz) {
+  const offset = Math.abs(tz);
+  if (![...$('tz').options].some(o => Number(o.value) === tz)) {
+    const label = `UTC${tz < 0 ? '−' : '+'}${Math.floor(offset / 60)}:${String(offset % 60).padStart(2, '0')}`;
+    $('tz').add(new Option(label, String(tz)));
+  }
+  $('tz').value = String(tz);
 }
 
-/* Сброс счётчика/таймера повторной синхронизации времени (при новом подключении) */
+async function syncWatchTime(usePC = true) {
+  const tz = usePC ? -new Date().getTimezoneOffset() : Number($('tz').value);
+  const ok = await send(`time ${Math.floor(Date.now() / 1000)} ${tz}`);
+  if (ok) selectTimezone(tz);
+  return ok;
+}
+
 function resetTimeSync() {
   timeResyncAttempts = 0;
-  if (timeResyncTimer) { clearTimeout(timeResyncTimer); timeResyncTimer = null; }
+  clearTimeout(timeResyncTimer);
+  timeResyncTimer = null;
 }
 
-/* Если часы присылают ts_ok=false — повторяем syncWatchTime до 3 раз с интервалом 2 с.
-   Однократного флага мало: по BLE команда time может потеряться в первых фрагментах. */
 function scheduleTimeSync() {
-  if (timeResyncTimer || timeResyncAttempts >= 3) return;
+  if (flashing || !link.session?.ready || timeResyncTimer || timeResyncAttempts >= 3) return;
   timeResyncTimer = setTimeout(() => {
     timeResyncTimer = null;
-    if (timeResyncAttempts >= 3) return;
     timeResyncAttempts++;
-    syncWatchTime(true).catch(() => {});
-  }, timeResyncAttempts === 0 ? 0 : 2000);
+    syncWatchTime(false);
+  }, 2000);
 }
 
 async function pushWeatherFromBrowser(lat, lon, city) {
+  weather?.abort();
+  const controller = new AbortController();
+  weather = controller;
+  const timer = setTimeout(() => controller.abort(), 12000);
   try {
     const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}` +
-      `&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m&wind_speed_unit=ms`;
-    const r = await fetch(url);
-    const j = await r.json();
-    const cur = j && j.current;
-    if (cur && typeof cur.temperature_2m === 'number') {
-      const t = cur.temperature_2m.toFixed(1);
-      const f = (cur.apparent_temperature ?? cur.temperature_2m).toFixed(1);
-      const h = Math.round(cur.relative_humidity_2m ?? 0);
-      const w = (cur.wind_speed_10m ?? 0).toFixed(1);
-      const cd = Math.round(cur.weather_code ?? 0);
-      await send(`weather ${t} ${f} ${h} ${w} ${cd} ${clean(city) || 'Ташкент'}`);
-    }
-  } catch (e) {}
-}
-
-async function send(c) {
-  const data = enc.encode(c + '\n');
-  if (port && port.writable) {
-    const w = port.writable.getWriter();
-    try { await w.write(data); } finally { w.releaseLock(); }
-  } else if (ble) {
-    bleq = bleq.then(async () => {
-      /* Web Bluetooth пишет максимум 20 байт за раз — режем команду на чанки.
-         Без этого длинные time/weather обрезались или терялись. */
-      const CHUNK = 20;
-      for (let off = 0; off < data.length; off += CHUNK) {
-        const part = data.slice(off, off + CHUNK);
-        if (ble.writeValueWithoutResponse) await ble.writeValueWithoutResponse(part);
-        else await ble.writeValue(part);
-        if (off + CHUNK < data.length) await new Promise(r => setTimeout(r, 15));
-      }
-      await new Promise(r => setTimeout(r, 20));
-    }).catch(e => console.warn('BLE write failed:', e));
-    return bleq;
-  }
+      '&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m&wind_speed_unit=ms';
+    const r = await fetch(url, {signal: controller.signal});
+    if (!r.ok) return;
+    const {current: cur} = await r.json();
+    if (controller.signal.aborted || !Number.isFinite(cur?.temperature_2m)) return;
+    const t = cur.temperature_2m.toFixed(1);
+    const f = (cur.apparent_temperature ?? cur.temperature_2m).toFixed(1);
+    const h = Math.round(cur.relative_humidity_2m ?? 0);
+    const w = (cur.wind_speed_10m ?? 0).toFixed(1);
+    const cd = Math.round(cur.weather_code ?? 0);
+    await send(`weather ${t} ${f} ${h} ${w} ${cd} ${clean(city) || 'Ташкент'}`);
+  } catch { /* The watch can also refresh directly via Wi-Fi. */ }
+  finally { clearTimeout(timer); }
 }
 
 function onLine(l) {
   if (l.startsWith('@S ')) {
-    alive = Date.now();
     try {
       const s = JSON.parse(l.slice(3));
+      markAlive();
       const nowSec = Math.floor(Date.now() / 1000);
       if (!s.ts_ok || Math.abs((s.t || 0) - nowSec) > 15) {
         scheduleTimeSync();
@@ -520,146 +659,84 @@ function onLine(l) {
       const dt = s.t > 1735689600 ? new Date((s.t + (s.tz || 0) * 60) * 1000) : new Date();
       $('wTime').textContent = dt.toISOString().slice(11, 16);
       $('wDate').textContent = s.eco ? 'ECO' : (s.scr || 'WATCH').toUpperCase();
-      $('wSub').textContent = `BAT ${s.bat >= 0 ? s.bat + '%' : '--'} · ${s.st} STP`;
+      $('wSub').textContent = `BAT ${s.bat >= 0 ? s.bat + '%' : '--'} · ${s.wifi ? 'Wi-Fi' : 'OFF'}`;
 
       $('dPm').textContent = PM_NAMES[s.pm] || String(s.pm);
       $('dBat').textContent = `${s.bat >= 0 ? s.bat + '%' : '—'}${s.eco ? ' · ЭКО' : ''}`;
       $('dRam').textContent = `${s.ram} КБ`;
       $('dPsram').textContent = `${s.psram} КБ`;
-      $('dSteps').textContent = String(s.st ?? '—');
-      $('dMic').textContent = s.mic ? (s.db >= 0 ? `${s.db} дБ` : 'ВКЛ') : 'ВЫКЛ';
+      $('dMic').textContent = s.mic ? 'ВКЛ' : 'ВЫКЛ';
       $('dNet').textContent = `${s.wifi ? 'Wi-Fi ON' : 'Wi-Fi OFF'} · ${s.and ? 'AND OK' : 'AND --'}`;
-      $('dAi').textContent = AI_NAMES[s.ai] || String(s.ai);
+      $('dAi').textContent = AI_NAMES[s.ai] ?? String(s.ai);
     } catch (e) {}
   } else if (l.startsWith('@C ')) {
-    try { cfg = JSON.parse(l.slice(3)); fill(); } catch (e) {}
+    try {
+      const first = !cfg;
+      cfg = JSON.parse(l.slice(3));
+      clearInterval(askTimer);
+      if (!flashing) {
+        markAlive();
+        fill(first);
+      }
+    } catch { notify('Не удалось прочитать настройки часов.'); }
   } else if (l.startsWith('@A ')) {
     try {
       const a = JSON.parse(l.slice(3));
       const box = $('aiReply');
       box.classList.remove('empty');
-      box.textContent = `[${AI_NAMES[a.state] || a.state}] ${a.text || ''}`;
+      box.textContent = `[${AI_NAMES[a.state] ?? a.state}] ${a.text || ''}`;
     } catch (e) {}
-  } else if (l.startsWith('@B ') && batRows) {
-    if (l === '@B end') {
-      const csv = 'seq,uptime_s,mv,percent,charging,usb,eco,screen_lit_percent\n' + batRows.map(r => {
-        const [seq, up, mv, pct, fl, lit] = r.split(' ').map(Number);
-        return [seq, up, mv, pct, fl & 1, fl >> 1 & 1, fl >> 2 & 1, lit].join(',');
-      }).join('\n') + '\n';
-      const a = Object.assign(document.createElement('a'), {
-        href: URL.createObjectURL(new Blob([csv], {type: 'text/csv'})),
-        download: 'pocketwatch-battery.csv'
-      });
-      a.click();
-      $('batState').textContent = `${batRows.length} строк`;
-      $('batState').classList.add('show');
-      batRows = null;
-    } else batRows.push(l.slice(3));
+  } else if (l.startsWith('@B ') && battery) {
+    markAlive();
+    readBattery(l.slice(3));
+  } else if (l.startsWith('@OK ') || l.startsWith('@ERR ')) {
+    const name = l.split(' ')[1];
+    const item = pending.get(name);
+    if (item) {
+      clearTimeout(item.timer);
+      pending.delete(name);
+      controls();
+      if (l.startsWith('@OK ')) {
+        flashSaved(item.label);
+        if (item.secret && $(item.secret).value === item.value) $(item.secret).value = '';
+        item.after?.();
+      } else notify('Часы не сохранили настройки. Проверьте данные и повторите попытку.');
+    }
   }
 }
-
-async function readLoop() {
-  const dec = new TextDecoder();
-  let acc = '';
-  try {
-    while (port && port.readable) {
-      reader = port.readable.getReader();
-      for (;;) {
-        const {value, done} = await reader.read();
-        if (done) break;
-        acc += dec.decode(value, {stream: true});
-        let i;
-        while ((i = acc.indexOf('\n')) >= 0) {
-          onLine(acc.slice(0, i).replace(/\r$/, ''));
-          acc = acc.slice(i + 1);
-        }
-      }
-      reader.releaseLock();
-    }
-  } catch (e) { /* отключён */ }
-  reader = null;
-}
-
-async function openPort(p) {
-  port = p;
-  await port.open({baudRate: 115200});
-  try { await port.setSignals({dataTerminalReady: false, requestToSend: false}); } catch (e) {}
-  readLoop();
-  state('Подключены по кабелю', true);
-  cfg = null;
-  resetTimeSync();
-  weatherSyncedThisConn = false;
-  await syncWatchTime(true);
-  const ask = setInterval(() => { if (cfg || !port) clearInterval(ask); else send('config'); }, 1000);
-}
-
-async function closePort() {
-  if (!port) return null;
-  const p = port;
-  port = null;
-  try { if (reader) await reader.cancel(); } catch (e) {}
-  await new Promise(r => setTimeout(r, 100));
-  try { await p.close(); } catch (e) {}
-  return p;
-}
-
-function state(text, on) { $('state').textContent = text; document.body.classList.toggle('linked', on); }
-
-$('usb').onclick = async () => {
-  try { await openPort(await navigator.serial.requestPort({filters: [{usbVendorId: 0x303a}]})); }
-  catch (e) { if (e.name !== 'NotFoundError') state('Ошибка USB: ' + e.message, false); }
-};
-
-$('ble').onclick = async () => {
-  const SVC = '50495044-4247-4b45-5950-455400000001';
-  const RX  = '50495044-4247-4b45-5950-455400000002';
-  const TX  = '50495044-4247-4b45-5950-455400000003';
-  try {
-    const dev = await navigator.bluetooth.requestDevice({filters: [{name: 'PocketWatch'}], optionalServices: [SVC]});
-    const svc = await (await dev.gatt.connect()).getPrimaryService(SVC);
-    const tx = await svc.getCharacteristic(TX);
-    ble = await svc.getCharacteristic(RX);
-    let acc = '';
-    tx.addEventListener('characteristicvaluechanged', e => {
-      acc += new TextDecoder().decode(e.target.value);
-      let i;
-      while ((i = acc.indexOf('\n')) >= 0) { onLine(acc.slice(0, i)); acc = acc.slice(i + 1); }
-    });
-    await tx.startNotifications();
-    dev.addEventListener('gattserverdisconnected', () => { ble = null; resetTimeSync(); state('Bluetooth отключился', false); });
-    state('Подключены по Bluetooth', true);
-    resetTimeSync();
-    weatherSyncedThisConn = false;
-    /* Пауза 200 мс: не шлём time/config в то же мгновение, когда включились notify —
-       иначе первые пакеты теряются на стороне часов (окно событий Web Bluetooth). */
-    await new Promise(r => setTimeout(r, 200));
-    await syncWatchTime(true);
-    await send('config');
-  } catch (e) { if (e.name !== 'NotFoundError') state('Bluetooth: ' + e.message, false); }
-};
-
-setInterval(() => {
-  if ((port || ble) && Date.now() - alive > 4000 && alive) state('Часы не отвечают — переподключите', false);
-}, 1000);
 
 /* ---------- Настройки ---------- */
-for (let i = 0; i < 4; i++) {
-  $('links').insertAdjacentHTML('beforeend',
-    `<div class="link"><span class="n">${i + 1}</span>` +
-    `<input type="text" placeholder="Telegram" maxlength="18" id="ls${i}" aria-label="Название ${i + 1}">` +
-    `<input type="text" placeholder="@ник" maxlength="46" id="lh${i}" aria-label="Подпись ${i + 1}">` +
-    `<input type="url" placeholder="https://t.me/username" maxlength="198" id="lu${i}" aria-label="Ссылка ${i + 1}"></div>`);
+const clean = s => s.replace(/[|\n\r]/g, ' ').trim();
+const flashSaved = id => { $(id).classList.add('show'); setTimeout(() => $(id).classList.remove('show'), 1800); };
+const setBadge = (id, ok) => {
+  const el = $(id);
+  el.textContent = ok ? 'Сохранён' : 'Не задан';
+  el.classList.toggle('ok', !!ok);
+};
+
+function save(command, label, {secret, after} = {}) {
+  const name = command.split(' ')[0];
+  if (pending.has(name)) return;
+  $('notice').hidden = true;
+  $(label).classList.remove('show');
+  const timer = setTimeout(() => {
+    pending.delete(name);
+    controls();
+    notify('Нет подтверждения от часов. Проверьте соединение и повторите сохранение.');
+  }, 8000);
+  pending.set(name, {timer, label, after, secret, value: secret ? $(secret).value : null});
+  controls();
+  send(command).then(ok => {
+    if (!ok && pending.get(name)?.timer === timer) { clearTimeout(timer); pending.delete(name); controls(); }
+  });
 }
 
-const clean = s => s.replace(/[|\n\r]/g, ' ').trim();
-const flashSaved = id => { $(id).classList.add('show'); setTimeout(() => $(id).classList.remove('show'), 1600); };
+function fits(value, max, field) {
+  if (enc.encode(value).length <= max) return true;
+  notify(`${field} — максимум ${max} байт в UTF-8. Русская буква занимает два байта.`);
+  return false;
+}
 
-const preview = () => {
-  for (const id of ['first', 'last', 'org']) {
-    $('pv' + id[0].toUpperCase() + id.slice(1)).textContent = $(id).value || $(id).placeholder;
-  }
-};
-['first', 'last', 'org'].forEach(id => $(id).oninput = preview);
 $('bright').oninput = e => $('brightOut').textContent = e.target.value + '%';
 $('vol').oninput = e => $('volOut').textContent = e.target.value + '%';
 
@@ -673,73 +750,89 @@ const bindPassToggle = (btnId, inputId) => {
 };
 bindPassToggle('toggleWifiPass', 'wifiPass');
 bindPassToggle('toggleAiKey', 'aiKey');
+bindPassToggle('toggleSttKey', 'sttKey');
 
-function fill() {
-  if (!cfg) return;
+function fill(first) {
   $('ver').textContent = cfg.ver || '—';
-  if (typeof cfg.ssid === 'string') $('wifiSsid').value = cfg.ssid;
-  if (typeof cfg.city === 'string' && cfg.city) $('wCity').value = cfg.city;
-  if (typeof cfg.lat === 'number' && cfg.lat) $('wLat').value = cfg.lat.toFixed(4);
-  if (typeof cfg.lon === 'number' && cfg.lon) $('wLon').value = cfg.lon.toFixed(4);
-  $('mic').checked = !!cfg.mic;
-  $('spk').checked = !!cfg.spk;
-  $('eco').checked = !!cfg.eco;
-  if (typeof cfg.vol === 'number') { $('vol').value = cfg.vol; $('volOut').textContent = cfg.vol + '%'; }
-  $('bright').value = cfg.bright; $('brightOut').textContent = cfg.bright + '%';
+  setBadge('aiKeyBadge', !!cfg.has_key);
+  setBadge('sttKeyBadge', !!cfg.has_stt);
+  if (!first) return; // Later @C acknowledgements must not erase unsaved edits.
+  $('wifiSsid').value = cfg.ssid || '';
+  $('wCity').value = cfg.city || 'Ташкент';
+  const lat = cfg.lat ?? 41.3111, lon = cfg.lon ?? 69.2797;
+  $('wLat').value = lat.toFixed(4);
+  $('wLon').value = lon.toFixed(4);
+  $('sttModel').value = cfg.stt_model || '';
+  $('sttUrl').value = cfg.stt_url || '';
+  for (const id of ['mic','spk','eco']) $(id).checked = !!cfg[id];
+  $('aiReasoner').checked = !!cfg.reasoner;
+  for (const id of ['vol','bright']) {
+    $(id).value = cfg[id];
+    $(id + 'Out').textContent = cfg[id] + '%';
+  }
   $('power').value = [15, 30, 60, 120, 0].includes(cfg.power) ? cfg.power : 60;
-  if (typeof cfg.theme === 'number') $('theme').value = String(cfg.theme);
-  if (typeof cfg.privacy === 'number') $('privacy').value = String(cfg.privacy);
-  if (typeof cfg.tz === 'number') {
-    const opt = [...$('tz').options].find(o => Number(o.value) === cfg.tz);
-    if (!opt) $('tz').insertAdjacentHTML('beforeend', `<option value="${cfg.tz}">UTC${cfg.tz >= 0 ? '+' : ''}${(cfg.tz / 60).toFixed(1).replace(/\.0$/, '')}</option>`);
-    $('tz').value = String(cfg.tz);
-  }
-  $('first').value = cfg.first || ''; $('last').value = cfg.last || ''; $('org').value = cfg.org || '';
-  preview();
-  if (Array.isArray(cfg.links)) {
-    cfg.links.forEach((l, i) => {
-      if ($('ls' + i)) { $('ls' + i).value = l[0] || ''; $('lh' + i).value = l[1] || ''; $('lu' + i).value = l[2] || ''; }
-    });
-  }
-  $('needlink').textContent = 'Настройки загружены. Все изменения сохраняются прямо в NVS часов.';
-  if (!weatherSyncedThisConn) {
-    weatherSyncedThisConn = true;
-    pushWeatherFromBrowser(cfg.lat || 41.3111, cfg.lon || 69.2797, cfg.city || 'Ташкент');
-  }
+  $('theme').value = String(cfg.theme);
+  if (Number.isInteger(cfg.tz)) selectTimezone(cfg.tz);
+  $('needlink').textContent = 'Настройки загружены. Яркость, звук, тема и часовой пояс меняются сразу.';
+  controls();
+  pushWeatherFromBrowser(lat, lon, $('wCity').value);
 }
 
-$('saveWifi').onclick = async () => {
-  const ssid = $('wifiSsid').value.trim().replace(/[|\r\n]/g, '');
-  const pass = $('wifiPass').value.replace(/[\r\n]/g, '');
-  if (!ssid) return alert('Введите SSID сети Wi-Fi');
-  await send(`wifi ${ssid}|${pass}`);
-  flashSaved('savedWifi');
+$('saveWifi').onclick = () => {
+  const ssid = $('wifiSsid').value, pass = $('wifiPass').value;
+  if (!ssid.trim() || ssid.includes('|')) return notify('Введите имя сети Wi-Fi без символа «|».');
+  if (fits(ssid, 32, 'Имя сети') && fits(pass, 64, 'Пароль')) {
+    save(`wifi ${ssid}|${pass}`, 'savedWifi', {secret: 'wifiPass'});
+  }
 };
 
-$('saveAiKey').onclick = async () => {
-  const key = $('aiKey').value.trim();
-  if (!key) return alert('Введите API-ключ DeepSeek (sk-...)');
-  await send(`aikey ${key}`);
-  flashSaved('savedKey');
+for (const [field, cmd, button, label] of [
+  ['aiKey', 'aikey', 'saveAiKey', 'savedKey'],
+  ['sttKey', 'sttkey', 'saveSttKey', 'savedSttKey']
+]) {
+  $(button).onclick = () => {
+    const key = $(field).value.trim();
+    if (!key || /\s/.test(key)) return notify('Введите API-ключ без пробелов.');
+    if (fits(key, 127, 'Ключ')) save(cmd + ' ' + key, label, {secret: field});
+  };
+}
+
+$('saveSttModel').onclick = () => {
+  const model = $('sttModel').value.trim() || 'nova-3';
+  if (/\s/.test(model)) return notify('Название модели не должно содержать пробелы.');
+  if (!fits(model, 63, 'Модель')) return;
+  $('sttModel').value = model;
+  save('sttmodel ' + model, 'savedSttModel');
 };
 
+$('saveSttUrl').onclick = () => {
+  const url = $('sttUrl').value.trim();
+  if (url && (!/^https?:\/\//.test(url) || !$('sttUrl').validity.valid || /\s/.test(url))) return notify('Проверьте адрес сервиса STT.');
+  if (fits(url, 191, 'Адрес STT')) save(url ? 'stturl ' + url : 'stturl', 'savedSttUrl');
+};
+
+$('aiReasoner').onchange = e => send('aimode ' + (e.target.checked ? 'reasoner' : 'chat'));
+$('aiClear').onclick = () => save('aiclear', 'savedAiClear');
 $('sendAiAsk').onclick = async () => {
-  const txt = $('aiAsk').value.replace(/[\r\n]+/g, ' ').trim();
-  if (!txt) return;
+  const txt = $('aiAsk').value.trim();
+  if (!txt || !fits(txt, 255, 'Вопрос')) return;
   $('aiReply').classList.remove('empty');
-  $('aiReply').textContent = 'Отправлено на часы, ожидание ответа DeepSeek...';
-  await send(`aiask ${txt}`);
+  $('aiReply').textContent = 'Ожидание ответа DeepSeek…';
+  if (!await send('aiask ' + txt)) $('aiReply').textContent = 'Не удалось отправить вопрос.';
 };
 $('aiAsk').onkeydown = e => { if (e.key === 'Enter') $('sendAiAsk').click(); };
 
-$('saveWeather').onclick = async () => {
-  const lat = parseFloat($('wLat').value.replace(',', '.'));
-  const lon = parseFloat($('wLon').value.replace(',', '.'));
+$('saveWeather').onclick = () => {
+  const coordinate = id => {
+    const value = $(id).value.trim().replace(',', '.');
+    return /^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(value) ? Number(value) : NaN;
+  };
+  const lat = coordinate('wLat'), lon = coordinate('wLon');
   const city = clean($('wCity').value) || 'Ташкент';
-  if (Number.isNaN(lat) || Number.isNaN(lon)) return alert('Проверьте широту и долготу');
-  await send(`loc ${lat} ${lon} ${city}`);
-  await pushWeatherFromBrowser(lat, lon, city);
-  flashSaved('savedWeather');
+  if (!(Math.abs(lat) <= 90 && Math.abs(lon) <= 180)) return notify('Широта должна быть от −90 до 90, долгота от −180 до 180.');
+  if (!fits(city, 31, 'Название города')) return;
+  weather?.abort();
+  save(`loc ${lat} ${lon} ${city}`, 'savedWeather', {after: () => pushWeatherFromBrowser(lat, lon, city)});
 };
 
 $('mic').onchange    = e => send('mic ' + (e.target.checked ? 1 : 0));
@@ -749,81 +842,151 @@ $('vol').onchange    = e => send('vol ' + e.target.value);
 $('bright').onchange = e => send('bright ' + e.target.value);
 $('power').onchange  = e => send('power ' + e.target.value);
 $('theme').onchange  = e => send('theme ' + e.target.value);
-$('privacy').onchange = e => send('privacy ' + e.target.value);
 $('tz').onchange      = e => send('tz ' + e.target.value);
 $('syncTime').onclick = () => syncWatchTime(false);
-
-$('saveName').onclick = () => {
-  send(`name ${clean($('first').value)}|${clean($('last').value)}|${clean($('org').value)}`);
-  flashSaved('savedName');
-};
-
-$('saveLinks').onclick = async () => {
-  for (let i = 0; i < 4; i++) {
-    await send(`link ${i} ${clean($('ls' + i).value)}|${clean($('lh' + i).value)}|${clean($('lu' + i).value)}`);
-  }
-  flashSaved('savedLinks');
-};
 
 /* ---------- Вкладки и диагностика ---------- */
 $('tabs').onclick = e => {
   const t = e.target.dataset.tab;
   if (!t) return;
+  if (t === 'flash') loadFirmware();
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === t));
   document.querySelectorAll('section[data-tab]').forEach(s => s.hidden = s.dataset.tab !== t);
+  document.querySelector('section[data-tab="' + t + '"]').scrollIntoView({block: 'nearest'});
 };
 
-$('openDebug').onclick = async () => {
-  await closePort();
-  state('Отладка открыта в новой вкладке', false);
-  window.open('debug.html', '_blank');
+$('openDebug').onclick = () => {
+  window.open('debug.html', '_blank', 'noopener');
+  link.close('Консоль открыта отдельно');
 };
 
-let batRows = null;
-$('batGet').onclick = () => { batRows = []; send('bat'); };
-$('batClear').onclick = () => { if (confirm('Очистить журнал батареи в памяти часов?')) send('bat clear'); };
+function finishBattery(text) {
+  clearTimeout(battery.timer);
+  battery = null;
+  $('batState').textContent = text;
+  controls();
+}
+
+function startBattery(clear) {
+  if (battery || (clear && !confirm('Очистить журнал батареи в памяти часов?'))) return;
+  battery = {rows: [], clear};
+  $('batChart').hidden = true;
+  $('batState').textContent = clear ? 'Очистка…' : 'Читаю журнал…';
+  controls();
+  batteryTimeout();
+  send(clear ? 'bat clear' : 'bat').then(ok => {
+    if (!ok && battery) finishBattery('Не удалось отправить запрос');
+  });
+}
+
+function batteryTimeout() {
+  clearTimeout(battery.timer);
+  battery.timer = setTimeout(() => finishBattery('Чтение прервано. Повторите запрос.'), 10000);
+}
+
+function readBattery(line) {
+  const {rows, clear} = battery;
+  if (line === 'error') return finishBattery('Журнал недоступен. Проверьте память часов.');
+  if (line !== 'end') {
+    if (!/^\d+( \d+){5}$/.test(line) || rows.length >= 1024 || clear) return finishBattery('Ошибка чтения журнала');
+    const [seq, up, mv, pct, flags, lit] = line.split(' ').map(Number);
+    if (pct > 100 || lit > 100 || (rows.length && seq !== rows.at(-1)[0] + 1)) {
+      return finishBattery('В журнале пропущены данные. Повторите выгрузку.');
+    }
+    rows.push([seq, up, mv, pct, flags & 1, flags >> 1 & 1, flags >> 2 & 1, lit]);
+    if (rows.length % 32 === 0) $('batState').textContent = 'Прочитано записей — ' + rows.length;
+    batteryTimeout();
+    return;
+  }
+  if (clear || !rows.length) return finishBattery(clear ? 'Журнал очищен' : 'Журнал пуст');
+  const csv = 'seq,uptime_s,mv,percent,charging,usb,eco,screen_lit_percent\n' +
+    rows.map(row => row.join(',')).join('\n') + '\n';
+  const href = URL.createObjectURL(new Blob([csv], {type: 'text/csv'}));
+  Object.assign(document.createElement('a'), {href, download: 'pocketwatch-battery.csv'}).click();
+  setTimeout(() => URL.revokeObjectURL(href), 30000);
+
+  const canvas = $('batChart'), g = canvas.getContext('2d');
+  canvas.hidden = rows.length < 2;
+  g.clearRect(0, 0, canvas.width, canvas.height);
+  g.font = '20px monospace';
+  g.fillStyle = '#b3b3b9';
+  for (const pct of [0, 25, 50, 75, 100]) {
+    const y = 220 - 2 * pct;
+    g.fillText(pct + '%', 8, y + 6);
+    g.fillRect(70, y, 712, 1);
+  }
+  g.strokeStyle = '#30d158';
+  g.lineWidth = 5;
+  g.beginPath();
+  rows.forEach((row, i) => g.lineTo(70 + 712 * i / Math.max(1, rows.length - 1), 220 - 2 * row[3]));
+  g.stroke();
+  const lit = Math.round(rows.reduce((sum, row) => sum + row[7], 0) / rows.length);
+  finishBattery(`Записей — ${rows.length} · Заряд ${rows[0][3]}% → ${rows.at(-1)[3]}% · Экран включён ${lit}% времени`);
+}
+$('batGet').onclick = () => startBattery(false);
+$('batClear').onclick = () => startBattery(true);
 
 /* ---------- Прошивка через esptool-js@0.6.1 ---------- */
 $('flash').onclick = async () => {
-  if (!fw) return;
-  const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
-  $('flash').disabled = true;
+  if (!fw || flashing || link.kind === 'BLE') return;
+  flashing = true;
+  controls();
+  resetTimeSync();
+  clearInterval(askTimer);
+  weather?.abort();
+  $('prog').style.width = '0%';
+  let transport;
   try {
-    $('flashState').textContent = 'Загружаю прошивальщик...';
+    // The port chooser needs the user gesture, before any network request.
+    if (!link.session) {
+      await link.connect('USB');
+      await send('config');
+    }
+    $('flashState').textContent = 'Загрузка прошивальщика…';
     const {ESPLoader, Transport} = await import('https://unpkg.com/esptool-js@0.6.1/bundle.js');
-    if (!port) await openPort(await navigator.serial.requestPort({filters: [{usbVendorId: 0x303a}]}));
-    $('flashState').textContent = 'Связываюсь с часами...';
-    for (let t = 0; !cfg && t < 60; t++) await new Promise(r => setTimeout(r, 100));
-    if (cfg) { await send('update'); await new Promise(r => setTimeout(r, 600)); }
-    const p = await closePort();
-    const transport = new Transport(p, true);
+    $('flashState').textContent = 'Подключение к часам…';
+    for (let t = 0; !cfg && t < 6; t++) {
+      if (!await send('config')) throw new Error('Потеряно соединение по USB');
+      await delay(800);
+    }
+    if (cfg) { await send('update'); await delay(600); }
+    const port = await link.close();
+    if (!port) throw new Error('USB-порт недоступен');
+    transport = new Transport(port, true);
     const loader = new ESPLoader({transport, baudrate: 921600, terminal: {clean() {}, writeLine() {}, write() {}}});
-    $('flashState').textContent = 'Вход в загрузчик ESP32-S3...';
+    $('flashState').textContent = 'Вход в загрузчик ESP32-S3…';
     await loader.main();
-    const total = fw.parts.reduce((n, x) => n + x.data.length * 0.75, 0);
-    let done = 0, last = 0;
+    const fileArray = fw.parts.map(({address, data}) => ({
+      address,
+      data: Uint8Array.fromBase64 ? Uint8Array.fromBase64(data) : Uint8Array.from(atob(data), c => c.charCodeAt(0))
+    }));
+    const total = fileArray.reduce((sum, file) => sum + file.data.length, 0);
+    const progress = fileArray.map(() => 0);
+    $('flashState').textContent = 'Идёт прошивка. Не отключайте кабель.';
     await loader.writeFlash({
-      fileArray: fw.parts.map(x => ({data: b64(x.data), address: x.address})),
-      flashMode: 'keep', flashFreq: 'keep', flashSize: 'keep', eraseAll: false, compress: true,
+      fileArray, flashMode: 'keep', flashFreq: 'keep', flashSize: 'keep', eraseAll: false, compress: true,
       reportProgress: (i, written, size) => {
-        if (written < last) done += last;
-        last = written;
-        $('prog').style.width = Math.min(100, (done + written) / total * 100) + '%';
-        $('flashState').textContent = 'Прошиваю... не отключайте кабель';
+        progress[i] = fileArray[i].data.length * Math.min(1, written / Math.max(1, size));
+        const done = progress.reduce((sum, bytes) => sum + bytes, 0);
+        $('prog').style.width = Math.min(99, done / total * 100) + '%';
       },
     });
     await transport.setDTR(false);
     await transport.setRTS(true);
-    await new Promise(r => setTimeout(r, 150));
+    await delay(150);
     await transport.setRTS(false);
-    await transport.disconnect();
     $('prog').style.width = '100%';
-    $('flashState').textContent = 'Готово! Часы перезагружаются. Через пару секунд нажмите «Подключить по кабелю».';
-    state('Не подключены', false);
+    $('flashState').textContent = 'Готово! После перезагрузки часов нажмите «Подключить по кабелю».';
   } catch (e) {
-    $('flashState').textContent = 'Ошибка прошивки: ' + (e.message || e);
+    $('flashState').textContent = e.name === 'NotFoundError' ? 'Порт не выбран.' : 'Ошибка прошивки. ' + (e.message || e);
+  } finally {
+    if (transport) {
+      try { await transport.disconnect(); } catch (e) { notify(e.message); }
+    }
+    if (link.session) await link.close();
+    flashing = false;
+    controls();
   }
-  $('flash').disabled = false;
 };
 </script>
 </body>

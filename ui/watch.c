@@ -15,8 +15,8 @@ extern const lv_font_t font_apple_20, font_apple_28, font_apple_96;
 static struct {
     lv_obj_t *scr, *lbl_date, *btn_wifi_tag, *lbl_wifi_tag, *lbl_link, *btn_eco, *lbl_eco;
     lv_obj_t *lbl_time, *lbl_sec;
-    lv_obj_t *arc_w, *lbl_w, *arc_b, *lbl_b, *arc_s, *lbl_s;
-    lv_obj_t *btn_mic, *lbl_mic, *btn_spk, *lbl_spk, *btn_wifi, *lbl_wifi;
+    lv_obj_t *arc_w, *lbl_w, *arc_b, *lbl_b;
+    lv_obj_t *btn_mic, *lbl_mic, *btn_ai, *lbl_ai;
     imu_t imu;
     int64_t unix_s;
     int tz_min, bat_pct, power_s;
@@ -25,21 +25,65 @@ static struct {
     void (*swipe_cb)(int dir);
     lv_point_t press_pt;
     /* Кэш для исключения лишней перерисовки AMOLED по QSPI */
-    char c_date[32], c_time[12], c_sec[8], c_w[16], c_b[16], c_s[16], c_and[16], c_wtag[16];
-    int c_wa, c_ba, c_sa;
+    char c_date[32], c_time[12], c_sec[8], c_w[16], c_b[16], c_and[16];
+    int c_wa, c_ba;
     uint32_t c_bc;
-    int8_t c_mic, c_spk, c_eco, c_wconn, c_tvalid;
+    int8_t c_mic, c_eco, c_wconn, c_tvalid;
 } w = {.bat_pct = -1, .power_s = 60, .tz_min = 300,
-       .c_wa = -1, .c_ba = -1, .c_sa = -1, .c_mic = -1, .c_spk = -1, .c_eco = -1, .c_wconn = -1, .c_tvalid = -1};
+       .c_wa = -1, .c_ba = -1, .c_mic = -1, .c_eco = -1, .c_wconn = -1, .c_tvalid = -1};
 
 static const char *const WDAYS[7]   = {"ВС", "ПН", "ВТ", "СР", "ЧТ", "ПТ", "СБ"};
 static const char *const MONTHS[12] = {"ЯНВ", "ФЕВ", "МАР", "АПР", "МАЙ", "ИЮН", "ИЮЛ", "АВГ", "СЕН", "ОКТ", "НОЯ", "ДЕК"};
+
+/* Предвычисленные 60 рисок шкалы с мгновенной отсечкой по clip-области (0 тригонометрии и 0 линий при тике секунд) */
+static int16_t s_ticks[60][4];
+static bool s_ticks_ready = false;
+
+static void dial_ticks_init(void)
+{
+    if (s_ticks_ready) return;
+    s_ticks_ready = true;
+    for (int i = 0; i < 60; i++) {
+        float a = i * (6.2831853f / 60.0f) - 1.5707963f;
+        float ca = cosf(a), sa = sinf(a);
+        float r0 = (i % 5 == 0) ? 214.0f : 220.0f;
+        float r1 = 226.0f;
+        s_ticks[i][0] = (int16_t)lroundf(233.0f + ca * r0);
+        s_ticks[i][1] = (int16_t)lroundf(233.0f + sa * r0);
+        s_ticks[i][2] = (int16_t)lroundf(233.0f + ca * r1);
+        s_ticks[i][3] = (int16_t)lroundf(233.0f + sa * r1);
+    }
+}
+
+static void dial_ticks_draw(lv_event_t *e)
+{
+    lv_layer_t *layer = lv_event_get_layer(e);
+    const lv_area_t *clip = &layer->_clip_area;
+    /* Если перерисовывается центральная область (например :СС), вся шкала вне clip — мгновенный выход */
+    if (clip->x1 > 22 && clip->x2 < 444 && clip->y1 > 22 && clip->y2 < 444) return;
+    lv_draw_line_dsc_t d;
+    lv_draw_line_dsc_init(&d);
+    d.width = 2;
+    d.opa = LV_OPA_COVER;
+    lv_color_t c_maj = lv_color_hex(0x686868);
+    lv_color_t c_min = lv_color_hex(0x282828);
+    for (int i = 0; i < 60; i++) {
+        int16_t x0 = s_ticks[i][0], y0 = s_ticks[i][1], x1 = s_ticks[i][2], y1 = s_ticks[i][3];
+        int16_t xmin = (x0 < x1 ? x0 : x1) - 2, xmax = (x0 > x1 ? x0 : x1) + 2;
+        int16_t ymin = (y0 < y1 ? y0 : y1) - 2, ymax = (y0 > y1 ? y0 : y1) + 2;
+        if (xmax < clip->x1 || xmin > clip->x2 || ymax < clip->y1 || ymin > clip->y2) continue;
+        d.color = (i % 5 == 0) ? c_maj : c_min;
+        d.p1.x = x0; d.p1.y = y0;
+        d.p2.x = x1; d.p2.y = y1;
+        lv_draw_line(layer, &d);
+    }
+}
 
 static lv_obj_t *make_complication(lv_obj_t *parent, int x_off, uint32_t color, lv_event_cb_t cb,
                                    lv_obj_t **out_arc, lv_obj_t **out_lbl)
 {
     lv_obj_t *box = lv_obj_create(parent);
-    lv_obj_set_size(box, 86, 86);
+    lv_obj_set_size(box, 92, 92);
     lv_obj_set_style_radius(box, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_color(box, lv_color_hex(0x181818), 0);
     lv_obj_set_style_border_width(box, 0, 0);
@@ -49,7 +93,7 @@ static lv_obj_t *make_complication(lv_obj_t *parent, int x_off, uint32_t color, 
     if (cb) lv_obj_add_event_cb(box, cb, LV_EVENT_CLICKED, NULL);
 
     lv_obj_t *arc = lv_arc_create(box);
-    lv_obj_set_size(arc, 82, 82);
+    lv_obj_set_size(arc, 88, 88);
     lv_obj_center(arc);
     lv_arc_set_rotation(arc, 270);
     lv_arc_set_bg_angles(arc, 0, 360);
@@ -75,7 +119,6 @@ static lv_obj_t *make_complication(lv_obj_t *parent, int x_off, uint32_t color, 
 static void refresh_toggles(void)
 {
     int8_t m = audio_ctrl_mic_on() ? 1 : 0;
-    int8_t s = audio_ctrl_spk_on() ? 1 : 0;
     int8_t eco = power_mgr_is_eco() ? 1 : 0;
     int8_t wc = wifi_mgr_is_connected() ? 1 : 0;
 
@@ -85,12 +128,6 @@ static void refresh_toggles(void)
         lv_obj_set_style_border_color(w.btn_mic, lv_color_hex(m ? 0x30D158 : 0xFF453A), 0);
         lv_label_set_text(w.lbl_mic, m ? "МИКР ВКЛ" : "МИКР ВЫКЛ");
     }
-    if (s != w.c_spk) {
-        w.c_spk = s;
-        lv_obj_set_style_bg_color(w.btn_spk, lv_color_hex(s ? 0x0A4B9C : 0x181818), 0);
-        lv_obj_set_style_border_color(w.btn_spk, lv_color_hex(s ? 0x0A84FF : 0xFF453A), 0);
-        lv_label_set_text(w.lbl_spk, s ? "ЗВУК ВКЛ" : "ЗВУК ВЫКЛ");
-    }
     if (eco != w.c_eco) {
         w.c_eco = eco;
         lv_obj_set_style_bg_color(w.btn_eco, lv_color_hex(eco ? 0xFF9F0A : 0x181818), 0);
@@ -99,17 +136,13 @@ static void refresh_toggles(void)
     }
     if (wc != w.c_wconn) {
         w.c_wconn = wc;
-        lv_obj_set_style_bg_color(w.btn_wifi, lv_color_hex(wc ? 0x0A4B9C : 0x181818), 0);
-        lv_obj_set_style_border_color(w.btn_wifi, lv_color_hex(wc ? 0x0A84FF : 0xFF9F0A), 0);
-        lv_label_set_text(w.lbl_wifi, wc ? "Wi-Fi ON" : "Wi-Fi");
-        lv_obj_set_style_text_color(w.lbl_wifi, lv_color_hex(wc ? 0xFFFFFF : 0xFF9F0A), 0);
         lv_obj_set_style_text_color(w.lbl_wifi_tag, lv_color_hex(wc ? 0x30D158 : 0x8E8E93), 0);
         lv_label_set_text(w.lbl_wifi_tag, wc ? "WiFi:OK" : "WiFi:--");
     }
 }
 
 static void on_mic(lv_event_t *e)     { (void)e; watch_seen(); power_mgr_boost(300); audio_ctrl_set_mic(!audio_ctrl_mic_on()); refresh_toggles(); }
-static void on_spk(lv_event_t *e)     { (void)e; watch_seen(); power_mgr_boost(300); audio_ctrl_set_spk(!audio_ctrl_spk_on()); refresh_toggles(); }
+static void on_ai(lv_event_t *e)      { (void)e; watch_seen(); power_mgr_boost(300); shell_open("ai"); }
 static void on_eco(lv_event_t *e)     { (void)e; watch_seen(); power_mgr_boost(300); watch_eco(!power_mgr_is_eco()); refresh_toggles(); }
 static void on_weather(lv_event_t *e) { (void)e; watch_seen(); shell_open("weather"); }
 static void on_wifi(lv_event_t *e)    { (void)e; watch_seen(); shell_open("wifi"); }
@@ -120,7 +153,7 @@ static void on_touch(lv_event_t *e)
     if (!ind) return;
     lv_point_t p;
     lv_indev_get_point(ind, &p);
-    if (lv_event_get_code(e) == LV_EVENT_PRESSED) { watch_seen(); power_mgr_boost(400); w.press_pt = p; w.pressed = true; }
+    if (lv_event_get_code(e) == LV_EVENT_PRESSED) { watch_seen(); power_mgr_boost(1200); w.press_pt = p; w.pressed = true; }
     else if (lv_event_get_code(e) == LV_EVENT_RELEASED && w.pressed) {
         w.pressed = false;
         int dx = p.x - w.press_pt.x, dy = p.y - w.press_pt.y;
@@ -141,7 +174,7 @@ static void set_lbl_if(lv_obj_t *lbl, char *cache, size_t csz, const char *val)
 static void watch_tick(lv_timer_t *t)
 {
     (void)t;
-    if (!watch_display_on()) return;
+    if (lv_screen_active() != w.scr || !watch_display_on()) return;
 
     int64_t raw_s = (int64_t)time(NULL);
     bool valid = (raw_s >= 1735689600LL);
@@ -193,13 +226,6 @@ static void watch_tick(lv_timer_t *t)
     if (bc != w.c_bc) { w.c_bc = bc; lv_obj_set_style_arc_color(w.arc_b, lv_color_hex(bc), LV_PART_INDICATOR); }
     set_lbl_if(w.lbl_b, w.c_b, sizeof w.c_b, shell_battery_text());
 
-    int sp = w.imu.steps * 100 / 10000;
-    if (sp > 100) sp = 100;
-    if (sp != w.c_sa) { w.c_sa = sp; lv_arc_set_value(w.arc_s, sp); }
-    if (w.imu.steps >= 1000) snprintf(b, sizeof b, "%.1fk", w.imu.steps / 1000.0f);
-    else snprintf(b, sizeof b, "%d", w.imu.steps);
-    set_lbl_if(w.lbl_s, w.c_s, sizeof w.c_s, b);
-
     snprintf(b, sizeof b, "AND:%s", w.android_connected ? "OK" : "--");
     set_lbl_if(w.lbl_link, w.c_and, sizeof w.c_and, b);
     refresh_toggles();
@@ -215,23 +241,13 @@ void watch_create(lv_obj_t *parent)
     lv_obj_add_event_cb(parent, on_touch, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(parent, on_touch, LV_EVENT_RELEASED, NULL);
 
-    lv_obj_t *sc = lv_scale_create(parent);
-    lv_obj_set_size(sc, 452, 452);
-    lv_obj_center(sc);
-    lv_scale_set_mode(sc, LV_SCALE_MODE_ROUND_INNER);
-    lv_scale_set_angle_range(sc, 360);
-    lv_scale_set_rotation(sc, 270);
-    lv_scale_set_total_tick_count(sc, 61);
-    lv_scale_set_major_tick_every(sc, 5);
-    lv_scale_set_label_show(sc, false);
-    lv_obj_set_style_arc_width(sc, 0, 0);
-    lv_obj_set_style_length(sc, 6, LV_PART_ITEMS);
-    lv_obj_set_style_line_width(sc, 2, LV_PART_ITEMS);
-    lv_obj_set_style_line_color(sc, lv_color_hex(0x282828), LV_PART_ITEMS);
-    lv_obj_set_style_length(sc, 12, LV_PART_INDICATOR);
-    lv_obj_set_style_line_width(sc, 2, LV_PART_INDICATOR);
-    lv_obj_set_style_line_color(sc, lv_color_hex(0x686868), LV_PART_INDICATOR);
+    dial_ticks_init();
+    lv_obj_t *sc = lv_obj_create(parent);
+    lv_obj_remove_style_all(sc);
+    lv_obj_set_size(sc, 466, 466);
+    lv_obj_set_pos(sc, 0, 0);
     lv_obj_remove_flag(sc, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(sc, dial_ticks_draw, LV_EVENT_DRAW_MAIN, NULL);
 
     /* Дата строго по центру в верхней хорде */
     w.lbl_date = lv_label_create(parent);
@@ -239,7 +255,7 @@ void watch_create(lv_obj_t *parent)
     lv_obj_set_style_text_color(w.lbl_date, lv_color_hex(0xFF9F0A), 0);
     lv_obj_align(w.lbl_date, LV_ALIGN_TOP_MID, 0, 46);
 
-    /* Строка статусов: WiFi + AND + ЭКО в одном flex-ряду */
+    /* Строка статусов: WiFi (кликабельно) + AND + ЭКО в одном flex-ряду */
     lv_obj_t *top_row = lv_obj_create(parent);
     lv_obj_remove_style_all(top_row);
     lv_obj_set_size(top_row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
@@ -292,47 +308,39 @@ void watch_create(lv_obj_t *parent)
     lv_obj_set_style_text_color(w.lbl_sec, lv_color_hex(0xFF9F0A), 0);
     lv_obj_set_style_pad_bottom(w.lbl_sec, 14, 0);
 
-    /* 3 круглые компликации вписываются в R=210 */
-    make_complication(parent, -100, 0x64D2FF, on_weather, &w.arc_w, &w.lbl_w);
-    make_complication(parent,    0, 0x30D158, NULL,       &w.arc_b, &w.lbl_b);
-    make_complication(parent,  100, 0xFF375F, NULL,       &w.arc_s, &w.lbl_s);
+    /* 2 симметричные круглые компликации: Погода и Батарея */
+    make_complication(parent, -60, 0x64D2FF, on_weather, &w.arc_w, &w.lbl_w);
+    make_complication(parent,  60, 0x30D158, NULL,       &w.arc_b, &w.lbl_b);
 
-    /* Control Center: внутри безопасной хорды (y = 326..366) */
+    /* Две крупные капсулы в один ряд внутри безопасной нижней хорды (y = 336..380) */
     w.btn_mic = lv_button_create(parent);
-    lv_obj_set_size(w.btn_mic, 126, 38);
-    lv_obj_set_style_radius(w.btn_mic, 19, 0);
+    lv_obj_set_size(w.btn_mic, 136, 44);
+    lv_obj_set_style_radius(w.btn_mic, 22, 0);
     lv_obj_set_style_border_width(w.btn_mic, 2, 0);
     lv_obj_set_style_shadow_width(w.btn_mic, 0, 0);
-    lv_obj_set_style_pad_hor(w.btn_mic, 4, 0);
-    lv_obj_align(w.btn_mic, LV_ALIGN_BOTTOM_MID, -68, -98);
+    lv_obj_set_style_pad_hor(w.btn_mic, 6, 0);
+    lv_obj_align(w.btn_mic, LV_ALIGN_BOTTOM_MID, -74, -86);
     lv_obj_add_event_cb(w.btn_mic, on_mic, LV_EVENT_CLICKED, NULL);
     w.lbl_mic = lv_label_create(w.btn_mic);
     lv_obj_set_style_text_font(w.lbl_mic, &font_apple_20, 0);
+    lv_obj_set_style_text_color(w.lbl_mic, lv_color_hex(0xFFFFFF), 0);
     lv_obj_center(w.lbl_mic);
 
-    w.btn_spk = lv_button_create(parent);
-    lv_obj_set_size(w.btn_spk, 126, 38);
-    lv_obj_set_style_radius(w.btn_spk, 19, 0);
-    lv_obj_set_style_border_width(w.btn_spk, 2, 0);
-    lv_obj_set_style_shadow_width(w.btn_spk, 0, 0);
-    lv_obj_set_style_pad_hor(w.btn_spk, 4, 0);
-    lv_obj_align(w.btn_spk, LV_ALIGN_BOTTOM_MID, 68, -98);
-    lv_obj_add_event_cb(w.btn_spk, on_spk, LV_EVENT_CLICKED, NULL);
-    w.lbl_spk = lv_label_create(w.btn_spk);
-    lv_obj_set_style_text_font(w.lbl_spk, &font_apple_20, 0);
-    lv_obj_center(w.lbl_spk);
-
-    /* Нижняя капсула быстрого входа в Wi-Fi (y = 378..412) */
-    w.btn_wifi = lv_button_create(parent);
-    lv_obj_set_size(w.btn_wifi, 118, 34);
-    lv_obj_set_style_radius(w.btn_wifi, 17, 0);
-    lv_obj_set_style_border_width(w.btn_wifi, 2, 0);
-    lv_obj_set_style_shadow_width(w.btn_wifi, 0, 0);
-    lv_obj_align(w.btn_wifi, LV_ALIGN_BOTTOM_MID, 0, -52);
-    lv_obj_add_event_cb(w.btn_wifi, on_wifi, LV_EVENT_CLICKED, NULL);
-    w.lbl_wifi = lv_label_create(w.btn_wifi);
-    lv_obj_set_style_text_font(w.lbl_wifi, &font_apple_20, 0);
-    lv_obj_center(w.lbl_wifi);
+    w.btn_ai = lv_button_create(parent);
+    lv_obj_set_size(w.btn_ai, 136, 44);
+    lv_obj_set_style_radius(w.btn_ai, 22, 0);
+    lv_obj_set_style_bg_color(w.btn_ai, lv_color_hex(0x2D164D), 0);
+    lv_obj_set_style_border_width(w.btn_ai, 2, 0);
+    lv_obj_set_style_border_color(w.btn_ai, lv_color_hex(0xBF5AF2), 0);
+    lv_obj_set_style_shadow_width(w.btn_ai, 0, 0);
+    lv_obj_set_style_pad_hor(w.btn_ai, 6, 0);
+    lv_obj_align(w.btn_ai, LV_ALIGN_BOTTOM_MID, 74, -86);
+    lv_obj_add_event_cb(w.btn_ai, on_ai, LV_EVENT_CLICKED, NULL);
+    w.lbl_ai = lv_label_create(w.btn_ai);
+    lv_obj_set_style_text_font(w.lbl_ai, &font_apple_20, 0);
+    lv_obj_set_style_text_color(w.lbl_ai, lv_color_hex(0xFFFFFF), 0);
+    lv_label_set_text(w.lbl_ai, "AI ЧАТ");
+    lv_obj_center(w.lbl_ai);
 
     refresh_toggles();
     lv_timer_create(watch_tick, 250, NULL);
@@ -342,13 +350,12 @@ void watch_create(lv_obj_t *parent)
 void watch_time(int64_t u, int tz)       { w.unix_s = u; w.tz_min = tz; }
 void watch_battery(int p, bool c)        { w.bat_pct = p; w.charging = c; }
 void watch_seen(void)                    { w.last_act_ms = lv_tick_get(); }
-void watch_wake(void)                    { w.face_down = false; w.last_act_ms = lv_tick_get(); power_mgr_boost(400); }
+void watch_wake(void)                    { w.face_down = false; w.last_act_ms = lv_tick_get(); power_mgr_boost(800); }
 void watch_hold_awake(bool on)           { w.hold_awake = on; }
 void watch_power(int s)                  { w.power_s = s < 0 ? 0 : s; }
 int  watch_power_after(void)             { return w.power_s; }
-void watch_eco(bool on)                  { power_mgr_set_eco(on); settings_bright(settings_brightness()); }
-bool watch_eco_on(void)                  { return power_mgr_is_eco(); }
-int  watch_steps(void)                   { return w.imu.steps; }
+void watch_eco(bool on)                  { power_mgr_set_eco(on); }
+bool watch_eco_on(void)                  { return power_mgr_user_eco(); }
 void watch_on_swipe(void (*cb)(int dir)) { w.swipe_cb = cb; }
 void watch_notify_android_link(bool c)   { w.android_connected = c; }
 

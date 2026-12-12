@@ -7,8 +7,6 @@
 #define SHAKE_S 0.35f
 #define FACE_DOWN_Z -0.8f
 #define FACE_DOWN_S 1.0f
-#define STEP_G 0.12f
-#define STEP_MIN_S 0.28f
 #define UPSIDE_Y -0.6f     /* the top of the screen points down */
 #define UPSIDE_S 1.0f
 #define FALL_G 0.35f       /* in free fall |a| drops toward 0 */
@@ -22,10 +20,9 @@ int imu_feed(imu_t *m, float ax, float ay, float az, float dt)
     int ev = 0;
     float mag = sqrtf(ax * ax + ay * ay + az * az);
     if (!m->init) {
-        m->bx = ax, m->by = ay, m->mag_lp = m->mag_base = mag;
+        m->bx = ax, m->by = ay;
         m->init = true;
     }
-    m->t += dt;
 
     /* tilt: the accelerometer reads "up", so downhill is -a; compare with the slowly adapting hand pose */
     m->bx = lp(m->bx, ax, dt, HAND_POSE_S);
@@ -68,19 +65,6 @@ int imu_feed(imu_t *m, float ax, float ay, float az, float dt)
         if (!m->falling && (m->fall_t += dt) > FALL_S) m->falling = true, ev |= IMU_FALL;
     } else if (mag > 0.7f) {
         m->fall_t = 0, m->falling = false;
-    }
-
-    /* ponytail: a step is any bump in |a| above the running mean; real pedometers also demand a regular rhythm */
-    m->mag_lp = lp(m->mag_lp, mag, dt, 0.05f);
-    m->mag_base = lp(m->mag_base, mag, dt, 1.0f);
-    float bump = m->mag_lp - m->mag_base;
-    if (!m->above && bump > STEP_G && m->t - m->last_step > STEP_MIN_S && !m->shaking) /* a keychain bounces hard on a walk: only a real shake stops the count */ {
-        m->above = true;
-        m->last_step = m->t;
-        m->steps++;
-        ev |= IMU_STEP;
-    } else if (bump < STEP_G * 0.25f) {
-        m->above = false;
     }
     return ev;
 }

@@ -21,13 +21,12 @@
 #include <sys/time.h>
 #include <time.h>
 #include "board.h"
+#include "display_region.h"
+#include "screen_power.h"
 #include "watch.h"
 #include "weather.h"
 #include "shell.h"
 #include "theme.h"
-#include "phone.h"
-#include "profile.h"
-#include "mic.h"
 #include "voice.h"
 
 static const char *TAG = "pocketwatch";
@@ -37,6 +36,7 @@ int tz_min = 300; /* UTC+5 по умолчанию до синхронизаци
 
 void tz_save(int minutes)
 {
+    if (minutes == tz_min || minutes < -720 || minutes > 840) return;
     tz_min = minutes;
     nvs_handle_t h;
     if (nvs_open("pocketwatch", NVS_READWRITE, &h) == ESP_OK) {
@@ -80,25 +80,6 @@ static void theme_load(void)
     nvs_close(h);
 }
 
-static void privacy_save(int mode)
-{
-    nvs_handle_t h;
-    if (nvs_open("pocketwatch", NVS_READWRITE, &h) != ESP_OK) return;
-    if (nvs_set_i8(h, "privacy", (int8_t)mode) == ESP_OK) nvs_commit(h);
-    nvs_close(h);
-}
-
-static void privacy_load(void)
-{
-    nvs_handle_t h;
-    int8_t v;
-    if (nvs_open("pocketwatch", NVS_READONLY, &h) == ESP_OK) {
-        if (nvs_get_i8(h, "privacy", &v) == ESP_OK) phone_set_privacy(v);
-        nvs_close(h);
-    }
-    phone_on_privacy(privacy_save);
-}
-
 static int bright = 80;
 static volatile bool bright_changed;
 int settings_brightness(void) { return bright; }
@@ -110,16 +91,7 @@ void settings_save(void)
     if (nvs_open("pocketwatch", NVS_READWRITE, &h) != ESP_OK) return;
     nvs_set_i16(h, "power", (int16_t)watch_power_after());
     nvs_set_u8(h, "bright", (uint8_t)bright);
-    nvs_set_i8(h, "privacy", (int8_t)phone_privacy());
     nvs_commit(h);
-    nvs_close(h);
-}
-
-static void profile_save(void)
-{
-    nvs_handle_t h;
-    if (nvs_open("pocketwatch", NVS_READWRITE, &h) != ESP_OK) return;
-    if (nvs_set_blob(h, "profile", &profile, sizeof profile) == ESP_OK) nvs_commit(h);
     nvs_close(h);
 }
 
@@ -129,18 +101,14 @@ static void settings_load(void)
     if (nvs_open("pocketwatch", NVS_READONLY, &h) == ESP_OK) {
         int16_t power;
         uint8_t b;
-        size_t n = sizeof profile;
         if (nvs_get_i16(h, "power", &power) == ESP_OK) watch_power(power);
         if (nvs_get_u8(h, "bright", &b) == ESP_OK) bright = b < 10 ? 10 : b > 100 ? 100 : b;
-        if (nvs_get_blob(h, "profile", &profile, &n) != ESP_OK || n != sizeof profile) n = 0;
         nvs_close(h);
     }
-    profile_on_change(profile_save);
 }
 
-static void theme_keep(void)
+static void theme_keep(int v)
 {
-    int v = theme_index();
     if (v == theme_saved) return;
     nvs_handle_t h;
     if (nvs_open("pocketwatch", NVS_READWRITE, &h) != ESP_OK) return;
@@ -251,15 +219,16 @@ static bool pmu_init(i2c_master_bus_handle_t bus)
 
 static struct { int mv, pct; bool charging, usb; } bat = {.pct = -1};
 
-static void pmu_battery(void)
+/* Чтение AXP2101 по I2C без удержания ui_lock(), чтобы не тормозить LVGL */
+static bool pmu_battery_read(void)
 {
     int s1 = pmu_get(AXP_STATUS1), s2 = pmu_get(AXP_STATUS2), pct = pmu_get(AXP_BAT_PERCENT);
     int vh = pmu_get(AXP_VBAT_H), vl = pmu_get(AXP_VBAT_H + 1);
-    if (s1 < 0) return;
+    if (s1 < 0) return false;
     bool present = s1 & 0x08, charging = s2 >= 0 && ((s2 >> 5) & 0x03) == 0x01;
     bat.pct = present && pct >= 0 && pct <= 100 ? pct : -1, bat.charging = charging, bat.usb = s1 & 0x20;
     bat.mv = present && vh >= 0 && vl >= 0 ? (vh & 0x3F) << 8 | vl : 0;
-    shell_battery(bat.pct, charging);
+    return true;
 }
 
 /* ---------- battery log in flash ("storage" partition) ---------- */
@@ -270,47 +239,88 @@ typedef struct { uint32_t seq, up_s; uint16_t mv; uint8_t pct, flags, lit, tag[3
 _Static_assert(sizeof(batrow_t) == 16, "a flash slot");
 #define BATROW_OK(r) ((r).tag[0] == 'P' && (r).tag[1] == 'W' && (r).tag[2] == '1')
 static const esp_partition_t *batlog;
+static SemaphoreHandle_t batlog_mutex;
 static int batlog_next;
 static uint32_t batlog_seq;
+
+/* Copy the circular log in one read. Never hold the mutex during USB/BLE output. */
+static batrow_t *batlog_snapshot(int *next)
+{
+    if (!batlog || !batlog_mutex) return NULL;
+    size_t bytes = BATLOG_SLOTS * sizeof(batrow_t);
+    batrow_t *rows = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!rows) return NULL;
+    xSemaphoreTake(batlog_mutex, portMAX_DELAY);
+    *next = batlog_next;
+    esp_err_t err = esp_partition_read(batlog, BATLOG_AT, rows, bytes);
+    xSemaphoreGive(batlog_mutex);
+    if (err == ESP_OK) return rows;
+    free(rows);
+    return NULL;
+}
 
 static void batlog_load(void)
 {
     batlog = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "storage");
-    if (!batlog) return;
-    batrow_t r;
-    for (int i = 0; i < BATLOG_SLOTS; i++)
-        if (esp_partition_read(batlog, BATLOG_AT + i * 16, &r, 16) == ESP_OK && BATROW_OK(r) && r.seq >= batlog_seq)
-            batlog_seq = r.seq + 1, batlog_next = (i + 1) % BATLOG_SLOTS;
+    batlog_mutex = xSemaphoreCreateMutex();
+    int next;
+    batrow_t *rows = batlog_snapshot(&next);
+    if (!rows) {
+        ESP_LOGW(TAG, "Battery log unavailable, leaving flash intact");
+        batlog = NULL;
+        return;
+    }
+    for (int i = 0; i < BATLOG_SLOTS; i++) {
+        if (BATROW_OK(rows[i]) && rows[i].seq >= batlog_seq) {
+            batlog_seq = rows[i].seq + 1;
+            batlog_next = (i + 1) % BATLOG_SLOTS;
+        }
+    }
+    free(rows);
 }
 
 static void batlog_put(int lit_pct)
 {
     if (!batlog || bat.pct < 0) return;
-    batrow_t r = {batlog_seq++, (uint32_t)(esp_timer_get_time() / 1000000), (uint16_t)bat.mv, (uint8_t)bat.pct,
+    xSemaphoreTake(batlog_mutex, portMAX_DELAY);
+    batrow_t r = {batlog_seq, (uint32_t)(esp_timer_get_time() / 1000000), (uint16_t)bat.mv, (uint8_t)bat.pct,
                   (uint8_t)(bat.charging | bat.usb << 1 | power_mgr_is_eco() << 2), (uint8_t)lit_pct, {'P', 'W', '1'}};
-    if (batlog_next % 256 == 0) esp_partition_erase_range(batlog, BATLOG_AT + batlog_next * 16, 4096);
-    esp_partition_write(batlog, BATLOG_AT + batlog_next * 16, &r, 16);
-    batlog_next = (batlog_next + 1) % BATLOG_SLOTS;
+    size_t offset = BATLOG_AT + batlog_next * sizeof r;
+    esp_err_t err = ESP_OK;
+    if (offset % 4096 == 0) err = esp_partition_erase_range(batlog, offset, 4096);
+    if (err == ESP_OK) err = esp_partition_write(batlog, offset, &r, sizeof r);
+    if (err == ESP_OK) {
+        batlog_seq++;
+        batlog_next = (batlog_next + 1) % BATLOG_SLOTS;
+    } else ESP_LOGW(TAG, "Battery log write: %s", esp_err_to_name(err));
+    xSemaphoreGive(batlog_mutex);
 }
 
 void batlog_dump(void (*out)(const char *))
 {
     char b[64];
-    batrow_t r;
-    for (int k = 0; batlog && k < BATLOG_SLOTS; k++) {
-        int i = (batlog_next + k) % BATLOG_SLOTS;
-        if (esp_partition_read(batlog, BATLOG_AT + i * 16, &r, 16) != ESP_OK || !BATROW_OK(r)) continue;
+    int next;
+    batrow_t *rows = batlog_snapshot(&next);
+    if (!rows) { out("@B error\n"); return; }
+    for (int k = 0; k < BATLOG_SLOTS; k++) {
+        batrow_t r = rows[(next + k) % BATLOG_SLOTS];
+        if (!BATROW_OK(r)) continue;
         snprintf(b, sizeof b, "@B %lu %lu %u %u %u %u\n", (unsigned long)r.seq, (unsigned long)r.up_s, r.mv, r.pct, r.flags, r.lit);
         out(b);
         if (k % 32 == 31) vTaskDelay(1);
     }
+    free(rows);
     out("@B end\n");
 }
 
-void batlog_clear(void)
+bool batlog_clear(void)
 {
-    if (batlog) esp_partition_erase_range(batlog, BATLOG_AT, BATLOG_SECTORS * 4096);
-    batlog_next = 0;
+    if (!batlog) return false;
+    xSemaphoreTake(batlog_mutex, portMAX_DELAY);
+    bool ok = esp_partition_erase_range(batlog, BATLOG_AT, BATLOG_SECTORS * 4096) == ESP_OK;
+    if (ok) batlog_next = 0;
+    xSemaphoreGive(batlog_mutex);
+    return ok;
 }
 
 static bool pmu_pwr_pressed(void)
@@ -330,14 +340,12 @@ static void sensors_task(void *arg)
     bool imu = qmi_init(bsp_i2c_get_handle());
     bool power = pmu_init(bsp_i2c_get_handle());
     if (!power) ESP_LOGW(TAG, "AXP2101 not answering: no battery level, no PWR key");
-    int64_t last_bat = 0, last_batlog = esp_timer_get_time(), last_tsync = 0;
-    int lit = 0, ticks = 0;
-    batlog_load();
+    int64_t last_bat = 0, last_tsync = 0;
     gpio_config_t io = {.pin_bit_mask = 1ULL << BOOT_GPIO, .mode = GPIO_MODE_INPUT, .pull_up_en = GPIO_PULLUP_ENABLE};
     gpio_config(&io);
     int64_t last = esp_timer_get_time(), last_log = last;
+    screen_usage_t usage = {.start_us = last, .last_us = last, .lit = panel_lit > 0};
     int boot_prev = 1;
-    float mic_peak = 0;
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(power_mgr_imu_period_ms()));
         int64_t now = esp_timer_get_time();
@@ -345,6 +353,11 @@ static void sensors_task(void *arg)
         last = now;
         int boot = gpio_get_level(BOOT_GPIO);
         bool have_a = imu && qmi_read(a, g), pwr = power && pmu_pwr_pressed();
+        bool bat_updated = false;
+        if (power && now - last_bat > 2000000) {
+            last_bat = now;
+            bat_updated = pmu_battery_read();
+        }
 
         ui_lock();
         if (have_a) {
@@ -352,20 +365,19 @@ static void sensors_task(void *arg)
             shell_gyro(g[0], g[1], g[2], dt);
             watch_motion(g[0], g[1], g[2], a[2]);
         }
-        if (mic_db() > mic_peak) mic_peak = mic_db();
         shell_time((int64_t)time(NULL), tz_min);
-        if (boot_prev && !boot) { power_mgr_boost(600); shell_button(PIP_BTN_BOOT); }
+        if (boot_prev && !boot) { power_mgr_boost(1200); shell_button(PIP_BTN_BOOT); }
         if (!boot_prev && boot) shell_button_up(PIP_BTN_BOOT);
-        if (pwr) { power_mgr_boost(600); shell_button(PIP_BTN_PWR); }
-        if (power && now - last_bat > 2000000) last_bat = now, pmu_battery();
-        theme_keep();
+        if (pwr) { power_mgr_boost(1200); shell_button(PIP_BTN_PWR); }
+        if (bat_updated) shell_battery(bat.pct, bat.charging);
+        int th_now = theme_index();
         panel_want = watch_display_level();
-        int steps_now = watch_steps();
         const char *where = shell_where();
-        bool fast_imu = !strcmp(where, "ball") || !strcmp(where, "maze") || !strcmp(where, "dice") ||
-                        !strcmp(where, "coin") || !strcmp(where, "eight");
+        bool fast_imu = !strcmp(where, "ball") || !strcmp(where, "maze") ||
+                        !strcmp(where, "dice") || !strcmp(where, "eight");
         power_mgr_set_imu_fast(fast_imu);
         ui_unlock();
+        theme_keep(th_now);
         boot_prev = boot;
 
         power_mgr_update(panel_want, bat.pct, bat.mv, bat.charging, bat.usb);
@@ -382,14 +394,13 @@ static void sensors_task(void *arg)
             ble_request_phone_time();
         }
 
-        lit += panel_want > 0;
-        ticks++;
-        if (now - last_batlog > 60000000) last_batlog = now, batlog_put(lit * 100 / ticks), lit = ticks = 0;
+        int lit_pct = screen_usage_sample(&usage, now, panel_lit > 0);
+        if (lit_pct >= 0) batlog_put(lit_pct);
 
         if (now - last_log > 5000000) {
             last_log = now;
-            ESP_LOGI(TAG, "screen=%s fps=%d render=%.1f ms refr=%.1f ms (worst=%.1f on %s) steps=%d",
-                     shell_where(), frames_sent / 5, render_ms, refr_ms, refr_worst, refr_worst_on, steps_now);
+            ESP_LOGI(TAG, "screen=%s fps=%d render=%.1f ms refr=%.1f ms (worst=%.1f on %s)",
+                     shell_where(), frames_sent / 5, render_ms, refr_ms, refr_worst, refr_worst_on);
             frames_sent = 0;
             refr_worst = 0;
             ESP_LOGI(TAG, "pm=%d eco=%d bat=%s (%d mV%s) psram=%u KB internal=%u KB wifi=%d ble=%d",
@@ -399,8 +410,6 @@ static void sensors_task(void *arg)
                      wifi_mgr_is_connected(), ble_android_connected());
             ESP_LOGI(TAG, "panel: TE wait %.1f ms, stream %.0f rows/ms (%.1f MB/s)",
                      te_wait_ms, stream_rows_per_ms, stream_mb_s);
-            if (mic_on()) ESP_LOGI(TAG, "mic: %.0f dB (peak %.0f dB)", mic_db(), mic_peak);
-            mic_peak = 0;
         }
     }
 }
@@ -436,7 +445,6 @@ static void mic_ensure_closed(void)
 {
     if (g_mic_dev && s_mic_open) {
         esp_codec_dev_close(g_mic_dev);
-        mic_stop();
         s_mic_open = false;
         ESP_LOGI(TAG, "microphone off");
     }
@@ -480,17 +488,13 @@ int audio_mic_read(int16_t *pcm, size_t samples)
     return rc;
 }
 
-int audio_spk_write(const int16_t *pcm, size_t bytes)
+void audio_mic_close(void)
 {
-    if (!pcm || !bytes || !g_spk_dev || !audio_ctrl_spk_on()) return -1;
-    if (!s_spk_mtx || xSemaphoreTake(s_spk_mtx, pdMS_TO_TICKS(100)) != pdTRUE) return -1;
-    int rc = -1;
-    if (spk_ensure_open()) {
-        if (esp_codec_dev_write(g_spk_dev, (void *)pcm, (int)bytes) == ESP_CODEC_DEV_OK)
-            rc = (int)bytes;
+    if (!g_mic_dev || !s_mic_mtx) return;
+    if (xSemaphoreTake(s_mic_mtx, pdMS_TO_TICKS(100)) == pdTRUE) {
+        mic_ensure_closed();
+        xSemaphoreGive(s_mic_mtx);
     }
-    xSemaphoreGive(s_spk_mtx);
-    return rc;
 }
 
 /* Потокобезопасное управление кодеком для audio_ctrl.c: I2C ES7210/ES8311
@@ -516,41 +520,6 @@ void audio_hw_apply_spk(bool on, uint8_t vol)
     }
 }
 
-static void mic_task(void *arg)
-{
-    (void)arg;
-    if (!g_mic_dev) {
-        ESP_LOGW(TAG, "microphone init failed: no noise meter");
-        vTaskDelete(NULL);
-    }
-    static int16_t buf[AUDIO_RATE / 50];
-    for (;;) {
-        ui_lock();
-        bool in_noise = !strcmp(shell_where(), "noise");
-        ui_unlock();
-        bool want = (panel_want > 0) && audio_ctrl_mic_on() && (in_noise || s_ai_mode);
-        if (!want) {
-            if (xSemaphoreTake(s_mic_mtx, pdMS_TO_TICKS(50)) == pdTRUE) {
-                mic_ensure_closed();
-                xSemaphoreGive(s_mic_mtx);
-            }
-            vTaskDelay(pdMS_TO_TICKS(50));
-            continue;
-        }
-        if (s_ai_mode) {
-            vTaskDelay(pdMS_TO_TICKS(50));
-            continue;
-        }
-        bool ok = false;
-        if (xSemaphoreTake(s_mic_mtx, pdMS_TO_TICKS(50)) == pdTRUE) {
-            if (mic_ensure_open()) ok = (esp_codec_dev_read(g_mic_dev, buf, sizeof buf) == ESP_CODEC_DEV_OK);
-            xSemaphoreGive(s_mic_mtx);
-        }
-        if (ok) mic_feed(buf, AUDIO_RATE / 50, AUDIO_RATE);
-        else vTaskDelay(pdMS_TO_TICKS(20));
-    }
-}
-
 static void audio_task(void *arg)
 {
     (void)arg;
@@ -568,7 +537,7 @@ static void audio_task(void *arg)
                     xSemaphoreGive(s_spk_mtx);
                 }
             }
-            vTaskDelay(pdMS_TO_TICKS(20));
+            vTaskDelay(pdMS_TO_TICKS(!panel_lit && !s_spk_open ? 200 : 20));
             continue;
         }
         idle_ticks = 0;
@@ -596,9 +565,10 @@ static esp_lcd_panel_io_handle_t lcd_io;
 static esp_lcd_touch_handle_t lcd_touch;
 static SemaphoreHandle_t te_sem, chunk_free, ui_mutex, stream_req, flushed;
 static uint8_t *chunk_buf[2];
-static lv_area_t box, dirty = {0, LCD_H, LCD_W - 1, -1};
+_Static_assert(LCD_W % 2 == 0 && LCD_H % 2 == 0 && LCD_CHUNK >= LCD_W * 2, "CO5300 DMA geometry");
+static const display_region_t empty_region = {LCD_W, LCD_H, -1, -1};
+static display_region_t box, dirty = {LCD_W, LCD_H, -1, -1};
 static const uint16_t *frame;
-static lv_display_t *disp_flushing;
 
 void ui_lock(void) { xSemaphoreTakeRecursive(ui_mutex, portMAX_DELAY); }
 void ui_unlock(void) { xSemaphoreGiveRecursive(ui_mutex); }
@@ -627,31 +597,30 @@ static bool IRAM_ATTR chunk_sent(esp_lcd_panel_io_handle_t io, esp_lcd_panel_io_
 
 static void flush_cb(lv_display_t *d, const lv_area_t *a, uint8_t *px)
 {
-    if (a->y1 < dirty.y1) dirty.y1 = a->y1;
-    if (a->y2 > dirty.y2) dirty.y2 = a->y2;
+    display_include(&dirty, a->x1, a->y1, a->x2, a->y2);
     if (!lv_display_flush_is_last(d)) { lv_display_flush_ready(d); return; }
     render_ms += ((esp_timer_get_time() - render_start) / 1000.0f - render_ms) * 0.1f;
-    box = (lv_area_t){0, dirty.y1 & ~1, LCD_W - 1, dirty.y2 | 1};
-    if (box.y2 >= LCD_H) box.y2 = LCD_H - 1;
-    dirty = (lv_area_t){0, LCD_H, LCD_W - 1, -1};
-    frame = (const uint16_t *)px, disp_flushing = d;
-    xSemaphoreTake(flushed, 0);
+    box = dirty;
+    dirty = empty_region;
+    frame = (const uint16_t *)px;
+    /* В двойной буферизации disp->flushing остаётся 1 до flush_wait(), который забирает flushed */
     xSemaphoreGive(stream_req);
 }
 
-static void rows_out(int y1, int y2, const uint16_t *src)
+static void rows_out(const display_region_t *r, const uint16_t *src)
 {
-    const int x1 = 6, x2 = LCD_W - 1 + 6;
+    const int x1 = r->x1 + 6, x2 = r->x2 + 6, y1 = r->y1, y2 = r->y2;
     uint8_t ca[4] = {x1 >> 8, x1 & 0xFF, x2 >> 8, x2 & 0xFF}, ra[4] = {y1 >> 8, y1 & 0xFF, y2 >> 8, y2 & 0xFF};
     esp_lcd_panel_io_tx_param(lcd_io, 0x02 << 24 | 0x2A << 8, ca, 4);
     esp_lcd_panel_io_tx_param(lcd_io, 0x02 << 24 | 0x2B << 8, ra, 4);
-    size_t total = (size_t)(y2 - y1 + 1) * LCD_W * 2, off = 0;
-    for (int n = 0; off < total; n ^= 1) {
-        size_t len = total - off < LCD_CHUNK ? total - off : LCD_CHUNK;
+    for (int n = 0, y = y1; y <= y2; n ^= 1) {
         if (xSemaphoreTake(chunk_free, pdMS_TO_TICKS(200)) != pdTRUE) break;
-        memcpy(chunk_buf[n], (const uint8_t *)src + off, len);
-        esp_lcd_panel_io_tx_color(lcd_io, 0x32 << 24 | (off ? 0x3C : 0x2C) << 8, chunk_buf[n], len);
-        off += len;
+        int cmd = (y == y1) ? 0x2C : 0x3C;
+        size_t len = display_pack_rows(chunk_buf[n], LCD_CHUNK, src, LCD_W, r, &y);
+        if (esp_lcd_panel_io_tx_color(lcd_io, 0x32 << 24 | cmd << 8, chunk_buf[n], len) != ESP_OK) {
+            xSemaphoreGive(chunk_free);
+            break;
+        }
     }
     for (int k = 0; k < 2; k++) xSemaphoreTake(chunk_free, pdMS_TO_TICKS(200));
     for (int k = 0; k < 2; k++) xSemaphoreGive(chunk_free);
@@ -680,7 +649,6 @@ static void panel_task(void *arg)
         if (!panel_lit) {
             /* Панель погашена: нельзя слать rows_out() на выключенный CO5300 —
                QSPI-команды на тёмную панель дают сбой/артефакты. Кадр просто отпускаем. */
-            lv_display_flush_ready(disp_flushing);
             xSemaphoreGive(flushed);
             continue;
         }
@@ -688,15 +656,14 @@ static void panel_task(void *arg)
         xSemaphoreTake(te_sem, 0);
         xSemaphoreTake(te_sem, pdMS_TO_TICKS(25));
         int64_t t1 = esp_timer_get_time();
-        lv_area_t r = box;
+        display_region_t r = box;
         frames_sent++;
-        rows_out(r.y1, r.y2, frame + r.y1 * LCD_W);
+        rows_out(&r, frame);
         int64_t t2 = esp_timer_get_time();
-        lv_display_flush_ready(disp_flushing);
         xSemaphoreGive(flushed);
         te_wait_ms += ((t1 - t0) / 1000.0f - te_wait_ms) * 0.1f;
         if (t2 > t1) stream_rows_per_ms += ((r.y2 - r.y1 + 1) * 1000.0f / (t2 - t1) - stream_rows_per_ms) * 0.1f;
-        if (t2 > t1) stream_mb_s += ((float)LCD_W * (r.y2 - r.y1 + 1) * 2 / (t2 - t1) - stream_mb_s) * 0.1f;
+        if (t2 > t1) stream_mb_s += ((float)(r.x2 - r.x1 + 1) * (r.y2 - r.y1 + 1) * 2 / (t2 - t1) - stream_mb_s) * 0.1f;
     }
 }
 
@@ -720,7 +687,7 @@ static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
     if (n) {
         data->point.x = p.x, data->point.y = p.y;
         watch_seen();
-        power_mgr_boost(600);
+        power_mgr_boost(1500);
     }
     data->state = n ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
 }
@@ -730,8 +697,13 @@ static uint32_t tick_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); 
 static void lvgl_task(void *arg)
 {
     (void)arg;
+    bool was_lit = true;
     for (;;) {
         ui_lock();
+        /* Frames skipped while asleep must be restored before partial updates resume. */
+        bool lit = panel_lit > 0;
+        if (lit && !was_lit) lv_obj_invalidate(lv_screen_active());
+        was_lit = lit;
         uint32_t wait = lv_timer_handler();
         ui_unlock();
         uint32_t cap = power_mgr_lvgl_cap_ms();
@@ -782,10 +754,13 @@ static lv_display_t *display_start(void)
     lv_tick_set_cb(tick_ms);
     lv_display_t *disp = lv_display_create(LCD_W, LCD_H);
     size_t fb_size = LCD_W * LCD_H * 2;
-    void *fb = heap_caps_aligned_alloc(64, fb_size, MALLOC_CAP_SPIRAM);
-    assert(fb);
+    void *fb0 = heap_caps_aligned_alloc(64, fb_size, MALLOC_CAP_SPIRAM);
+    void *fb1 = heap_caps_aligned_alloc(64, fb_size, MALLOC_CAP_SPIRAM);
+    assert(fb0 && fb1);
+    memset(fb0, 0, fb_size);
+    memset(fb1, 0, fb_size);
     lv_display_set_color_format(disp, LV_COLOR_FORMAT_RGB565_SWAPPED);
-    lv_display_set_buffers(disp, fb, NULL, fb_size, LV_DISPLAY_RENDER_MODE_DIRECT);
+    lv_display_set_buffers(disp, fb0, fb1, fb_size, LV_DISPLAY_RENDER_MODE_DIRECT);
     lv_display_set_flush_cb(disp, flush_cb);
     lv_display_set_flush_wait_cb(disp, flush_wait);
 
@@ -794,6 +769,8 @@ static lv_display_t *display_start(void)
     lv_indev_t *indev = lv_indev_create();
     lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(indev, touch_read);
+    lv_timer_t *t_indev = lv_indev_get_read_timer(indev);
+    if (t_indev) lv_timer_set_period(t_indev, 10); /* 100 Гц опрос тача вместо 33 Гц */
     xTaskCreatePinnedToCore(panel_task, "panel", 4096, NULL, 7, NULL, 0);
     return disp;
 }
@@ -840,9 +817,8 @@ void app_main(void)
 
     ui_lock();
     lv_rand_set_seed(esp_random());
-    theme_select(TH_APPLE);
+    theme_select(TH_INSTRUMENT);
     theme_load();
-    privacy_load();
     settings_load();
     tz_load();
     lv_display_add_event_cb(disp, refr_cb, LV_EVENT_REFR_START, NULL);
@@ -859,12 +835,12 @@ void app_main(void)
     g_mic_dev = bsp_audio_codec_microphone_init();
     audio_ctrl_init();
     voice_init(AUDIO_RATE);
+    batlog_load();
 
-    /* LVGL на ядре 1, чтобы Wi-Fi/BLE на ядре 0 не тормозили интерфейс */
+    /* LVGL эксклюзивно на ядре 1; sensors/audio/panel/Wi-Fi/BLE — на ядре 0 */
     xTaskCreatePinnedToCore(lvgl_task, "lvgl", 8192, NULL, 6, NULL, 1);
-    xTaskCreate(sensors_task, "sensors", 4096, NULL, 5, NULL);
-    xTaskCreate(audio_task, "audio", 4096, NULL, 6, NULL);
-    xTaskCreate(mic_task, "mic", 3072, NULL, 4, NULL);
+    xTaskCreatePinnedToCore(sensors_task, "sensors", 4096, NULL, 5, NULL, 0);
+    xTaskCreatePinnedToCore(audio_task, "audio", 4096, NULL, 6, NULL, 0);
     ble_start();
     debug_start();
 

@@ -216,16 +216,6 @@ dependencies:
     - esp32c61
     - esp32h4
     version: 1.0.2
-  espressif/esp_websocket_client:
-    component_hash: dc00233af846f3a744ada283a300e0d586040aadc3ee67361645ecdce4523672
-    dependencies:
-    - name: idf
-      require: private
-      version: '>=5.0'
-    source:
-      registry_url: https://components.espressif.com/
-      type: service
-    version: 1.8.0
   espressif/freetype:
     component_hash: f31808b6826df6aa58713e7fc7bcdafaa9c28fab47d2b9e9684dac6d89e3aea3
     dependencies:
@@ -352,10 +342,9 @@ dependencies:
       type: service
     version: 2.0.0
 direct_dependencies:
-- espressif/esp_websocket_client
 - idf
 - lvgl/lvgl
 - waveshare/esp32_s3_touch_amoled_1_75c
-manifest_hash: 02455f065535c5ef74b9a6372d1872ed704f4686114e2466bd2bec79c6dedd0b
+manifest_hash: 68576b470888d08ec214eccce876281b9f5a57e18b5ff85cf287594e2d832c02
 target: esp32s3
 version: 2.0.0

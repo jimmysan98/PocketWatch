@@ -20,6 +20,7 @@ def main() -> int:
 
     tokens = flash_args_path.read_text(encoding="utf-8").split()
     parts = []
+    total_bytes = 0
     i = 0
     while i < len(tokens):
         tok = tokens[i]
@@ -34,6 +35,10 @@ def main() -> int:
                 print(f"Error: missing binary {bin_path}", file=sys.stderr)
                 return 1
             raw = bin_path.read_bytes()
+            if not raw:
+                print(f"Error: empty binary {bin_path}", file=sys.stderr)
+                return 1
+            total_bytes += len(raw)
             parts.append({
                 "address": addr,
                 "data": base64.b64encode(raw).decode("ascii"),
@@ -61,13 +66,19 @@ def main() -> int:
     out_dir = root / "docs" / "firmware"
     out_dir.mkdir(parents=True, exist_ok=True)
     out_file = out_dir / "firmware.js"
-    with out_file.open("w", encoding="utf-8") as f:
-        f.write("/* PocketWatch firmware for the web panel: made by tools/pack_web.py, do not edit */\n")
-        f.write("window.PIP_FIRMWARE = ")
-        json.dump(info, f)
-        f.write(";\n")
+    # A failed write must not leave the panel with a partial firmware image.
+    temp = out_file.with_suffix(".js.tmp")
+    try:
+        with temp.open("w", encoding="utf-8", newline="\n") as f:
+            f.write("/* PocketWatch firmware for the web panel: made by tools/pack_web.py, do not edit */\n")
+            f.write("window.PIP_FIRMWARE = ")
+            json.dump(info, f)
+            f.write(";\n")
+        temp.replace(out_file)
+    finally:
+        temp.unlink(missing_ok=True)
 
-    total_kb = sum(len(base64.b64decode(p["data"])) for p in parts) // 1024
+    total_kb = total_bytes // 1024
     addrs = ", ".join(hex(p["address"]) for p in parts)
     print(f"{out_file}: v{ver}, {len(parts)} parts ({addrs}), {total_kb} KB")
     return 0

@@ -1,12 +1,12 @@
-/* Android BLE (NimBLE GATT Server + CTS Client) for PocketWatch. */
+/* Android BLE (NimBLE GATT Server + CTS Client + Gadgetbridge/NUS) for PocketWatch. */
 #include "board.h"
+#include "command_line.h"
 #include "phone.h"
 #include "shell.h"
 #include "watch.h"
 #include "weather.h"
 #include "cJSON.h"
 #include "esp_log.h"
-#include "esp_random.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -17,6 +17,7 @@
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -42,20 +43,13 @@ static const ble_uuid16_t UUID_CTS_TIME = BLE_UUID16_INIT(0x2A2B);
 static const ble_uuid16_t UUID_CTS_LOC  = BLE_UUID16_INIT(0x2A0F);
 static const ble_uuid16_t UUID_CCCD     = BLE_UUID16_INIT(0x2902);
 
-static const uint8_t hid_report_map[] = {
-    0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01,
-    0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x05,
-    0x09, 0xE9, 0x09, 0xEA, 0x09, 0xCD, 0x09, 0xB5, 0x09, 0xB6,
-    0x81, 0x02, 0x95, 0x03, 0x81, 0x03, 0xC0
-};
-static const uint8_t hid_info[4] = {0x11, 0x01, 0x00, 0x02};
-
 static uint16_t s_phone_conn = BLE_HS_CONN_HANDLE_NONE;
 static uint16_t s_dbg_conn   = BLE_HS_CONN_HANDLE_NONE;
-static uint16_t h_and_tx, h_dbg_tx, h_hid_rep, h_bat, h_cts_ct;
+static command_line_t s_dbg_line;
+static uint16_t h_and_tx, h_dbg_tx, h_bat, h_cts_ct;
 static uint8_t  s_own_addr_type;
 static bool     s_quiet = false, s_adv = false, s_synced = false;
-static bool     s_and_sub = false;
+static bool     s_and_sub = false, s_and_rx_seen = false;
 static int64_t  s_conn_since = 0, s_dbg_since = 0;
 
 /* Последовательный CTS GATT-клиент к телефону (0x1805 -> 0x2A0F / 0x2A2B) */
@@ -66,8 +60,7 @@ static struct {
 } s_cts = {.conn = BLE_HS_CONN_HANDLE_NONE};
 static struct ble_npl_callout s_cts_timer;
 
-/* Склейка фрагментов Android-команд: BLE MTU бывает 20..512 байт, поэтому JSON-команда
-   запросто приходит 2-3 кусками — без склейки time/weather через раз не доходили. */
+/* Склейка фрагментов Android/Gadgetbridge-команд (BLE MTU 20..512 байт) */
 static char s_and_rx[769];
 static int  s_and_len = 0;
 static int64_t s_and_last_us = 0;
@@ -107,7 +100,7 @@ static bool apply_cts_payload(const uint8_t *v, uint16_t n, const char *src)
     return true;
 }
 
-bool ble_android_connected(void) { return s_phone_conn != BLE_HS_CONN_HANDLE_NONE; }
+bool ble_android_connected(void)  { return s_phone_conn != BLE_HS_CONN_HANDLE_NONE; }
 bool ble_android_subscribed(void) { return s_phone_conn != BLE_HS_CONN_HANDLE_NONE && s_and_sub; }
 
 void ble_android_send_json(const char *json)
@@ -131,18 +124,6 @@ void ble_set_low_power(bool low_power)
         ? (struct ble_gap_upd_params){.itvl_min = 80, .itvl_max = 160, .latency = 4, .supervision_timeout = 600}
         : (struct ble_gap_upd_params){.itvl_min = 12, .itvl_max = 24,  .latency = 0, .supervision_timeout = 400};
     ble_gap_update_params(s_phone_conn, &p);
-}
-
-static void send_hid_key(uint8_t bits)
-{
-    if (s_phone_conn == BLE_HS_CONN_HANDLE_NONE) return;
-    uint8_t rep = bits;
-    struct os_mbuf *om = ble_hs_mbuf_from_flat(&rep, 1);
-    if (om) ble_gatts_notify_custom(s_phone_conn, h_hid_rep, om);
-    vTaskDelay(pdMS_TO_TICKS(30));
-    rep = 0;
-    om = ble_hs_mbuf_from_flat(&rep, 1);
-    if (om) ble_gatts_notify_custom(s_phone_conn, h_hid_rep, om);
 }
 
 /* ---------- CTS GATT client state machine ---------- */
@@ -243,8 +224,6 @@ static void cts_step(void)
 static void cts_start_discovery(uint16_t conn)
 {
     if (conn == BLE_HS_CONN_HANDLE_NONE) return;
-    /* Если discovery уже идёт по этому же соединению — не сбрасываем step посреди
-       последовательности (иначе ENC_CHANGE и таймер CTS «столкнутся»). */
     if (s_cts.active && s_cts.conn == conn) return;
     s_cts.conn = conn;
     s_cts.step = 0;
@@ -260,6 +239,7 @@ static void on_cts_timer(struct ble_npl_event *ev)
     }
 }
 
+/* ---------- Android JSON & Gadgetbridge frame handling ---------- */
 static void handle_android_json(const char *s, size_t len)
 {
     cJSON *root = cJSON_ParseWithLength(s, len);
@@ -270,21 +250,26 @@ static void handle_android_json(const char *s, size_t len)
     if (!strcmp(t, "time")) {
         int64_t ts = (int64_t)cJSON_GetNumberValue(cJSON_GetObjectItem(root, "ts"));
         cJSON *tz = cJSON_GetObjectItem(root, "tz");
-        if (cJSON_IsNumber(tz)) { tz_min = tz->valueint; tz_save(tz_min); }
-        if (ts > 1735689600) {
+        if (cJSON_IsNumber(tz)) tz_save(tz->valueint);
+        if (ts > 1735689600LL) {
             time_set_unix(ts);
             ui_lock(); shell_time(ts, tz_min); ui_unlock();
             ESP_LOGI(TAG, "Phone time synced via JSON: ts=%lld tz=%d", (long long)ts, tz_min);
         }
     } else if (!strcmp(t, "weather")) {
-        float temp = (float)cJSON_GetNumberValue(cJSON_GetObjectItem(root, "temp"));
+        cJSON *tj  = cJSON_GetObjectItem(root, "temp");
+        float temp = cJSON_IsNumber(tj) ? (float)tj->valuedouble : 0.0f;
+        if (temp > 200.0f) temp -= 273.15f; /* Gadgetbridge sends Kelvin */
         cJSON *fj  = cJSON_GetObjectItem(root, "feel");
         float feel = cJSON_IsNumber(fj) ? (float)fj->valuedouble : temp;
+        if (feel > 200.0f) feel -= 273.15f;
         int hum    = (int)cJSON_GetNumberValue(cJSON_GetObjectItem(root, "hum"));
         float wind = (float)cJSON_GetNumberValue(cJSON_GetObjectItem(root, "wind"));
         int code   = (int)cJSON_GetNumberValue(cJSON_GetObjectItem(root, "code"));
         const char *city = cJSON_GetStringValue(cJSON_GetObjectItem(root, "city"));
+        if (!city) city = cJSON_GetStringValue(cJSON_GetObjectItem(root, "loc"));
         const char *desc = cJSON_GetStringValue(cJSON_GetObjectItem(root, "desc"));
+        if (!desc) desc = cJSON_GetStringValue(cJSON_GetObjectItem(root, "txt"));
         ui_lock(); weather_set(temp, feel, hum, wind, code, city, desc, true); ui_unlock();
     } else if (!strcmp(t, "ai_ask")) {
         const char *txt = cJSON_GetStringValue(cJSON_GetObjectItem(root, "text"));
@@ -298,53 +283,77 @@ static void handle_android_json(const char *s, size_t len)
         double lon = cJSON_GetNumberValue(cJSON_GetObjectItem(root, "lon"));
         const char *city = cJSON_GetStringValue(cJSON_GetObjectItem(root, "city"));
         weather_net_set_loc(lat, lon, city ? city : "");
-    } else {
-        ui_lock();
-        if (!strcmp(t, "notify")) {
-            uint32_t id = (uint32_t)cJSON_GetNumberValue(cJSON_GetObjectItem(root, "id"));
-            const char *app   = cJSON_GetStringValue(cJSON_GetObjectItem(root, "app"));
-            const char *title = cJSON_GetStringValue(cJSON_GetObjectItem(root, "title"));
-            const char *body  = cJSON_GetStringValue(cJSON_GetObjectItem(root, "body"));
-            time_t lt = (time_t)shell_local_time(); struct tm tm; gmtime_r(&lt, &tm);
-            phone_note(id, app ? app : "Android", title ? title : "", body ? body : "", tm.tm_hour, tm.tm_min, false);
-            watch_wake();
-        } else if (!strcmp(t, "notify_rm")) {
-            phone_note_gone((uint32_t)cJSON_GetNumberValue(cJSON_GetObjectItem(root, "id")));
-        } else if (!strcmp(t, "call")) {
-            uint32_t id = (uint32_t)cJSON_GetNumberValue(cJSON_GetObjectItem(root, "id"));
-            const char *st = cJSON_GetStringValue(cJSON_GetObjectItem(root, "state"));
-            const char *nm = cJSON_GetStringValue(cJSON_GetObjectItem(root, "name"));
-            if (st && !strcmp(st, "ring")) phone_call(id, nm ? nm : "Звонок", "входящий");
-            else phone_call(0, NULL, NULL);
-        } else if (!strcmp(t, "music")) {
-            const char *title  = cJSON_GetStringValue(cJSON_GetObjectItem(root, "title"));
-            const char *artist = cJSON_GetStringValue(cJSON_GetObjectItem(root, "artist"));
-            int dur   = (int)cJSON_GetNumberValue(cJSON_GetObjectItem(root, "dur"));
-            float pos = (float)cJSON_GetNumberValue(cJSON_GetObjectItem(root, "pos"));
-            bool play = cJSON_GetNumberValue(cJSON_GetObjectItem(root, "play")) > 0;
-            phone_track(title && title[0] ? title : NULL, artist ? artist : "", dur, pos, play);
-        } else if (!strcmp(t, "vol")) {
-            phone_volume((float)cJSON_GetNumberValue(cJSON_GetObjectItem(root, "v")));
-        }
-        ui_unlock();
     }
     cJSON_Delete(root);
 }
 
-static void on_phone_cmd(int cmd, uint32_t uid)
+static void handle_android_frame(const char *s, size_t len)
 {
-    char b[96];
-    switch (cmd) {
-    case PHONE_NOTE_DISMISS: snprintf(b, sizeof b, "{\"c\":\"dismiss\",\"id\":%lu}\n", (unsigned long)uid); ble_android_send_json(b); break;
-    case PHONE_CALL_ANSWER:  ble_android_send_json("{\"c\":\"call_answer\"}\n"); break;
-    case PHONE_CALL_DECLINE: ble_android_send_json("{\"c\":\"call_decline\"}\n"); break;
-    case PHONE_PLAY_PAUSE:   ble_android_send_json("{\"c\":\"media\",\"a\":\"toggle\"}\n"); send_hid_key(1 << 2); break;
-    case PHONE_NEXT:         ble_android_send_json("{\"c\":\"media\",\"a\":\"next\"}\n");   send_hid_key(1 << 3); break;
-    case PHONE_PREV:         ble_android_send_json("{\"c\":\"media\",\"a\":\"prev\"}\n");   send_hid_key(1 << 4); break;
-    case PHONE_VOL_UP:       ble_android_send_json("{\"c\":\"vol\",\"d\":1}\n");            send_hid_key(1 << 0); break;
-    case PHONE_VOL_DOWN:     ble_android_send_json("{\"c\":\"vol\",\"d\":-1}\n");           send_hid_key(1 << 1); break;
-    case PHONE_SHUTTER:      send_hid_key(1 << 0); break;
-    default: break;
+    while (len > 0 && (unsigned char)*s <= 0x20) s++, len--;
+    while (len > 0 && ((unsigned char)s[len - 1] <= 0x20 || s[len - 1] == ';')) len--;
+    if (!len) return;
+
+    if (*s == '{') {
+        handle_android_json(s, len);
+        return;
+    }
+
+    /* Gadgetbridge: E.setTimeZone(<hours>), setTime(<unix_sec>), GB({"t":"weather",...}) */
+    bool tz_updated = false, time_updated = false;
+    const char *tzp = strstr(s, "E.setTimeZone(");
+    if (tzp && (size_t)(tzp - s) < len) {
+        char *end = NULL;
+        double hrs = strtod(tzp + 14, &end);
+        if (end && end != tzp + 14 && hrs >= -12.0 && hrs <= 14.0) {
+            int mins = (int)(hrs * 60.0 + (hrs >= 0.0 ? 0.5 : -0.5));
+            tz_save(mins);
+            tz_updated = true;
+            ESP_LOGI(TAG, "Timezone synced via Gadgetbridge: %.2fh (%d min)", hrs, mins);
+        }
+    }
+
+    const char *tp = strstr(s, "setTime(");
+    if (tp && (size_t)(tp - s) < len) {
+        char *end = NULL;
+        double ts_d = strtod(tp + 8, &end);
+        if (end && end != tp + 8) {
+            int64_t ts = (int64_t)ts_d;
+            if (ts > 1735689600LL) {
+                time_set_unix(ts);
+                ui_lock(); shell_time(ts, tz_min); ui_unlock();
+                time_updated = true;
+                ESP_LOGI(TAG, "Time synced via Gadgetbridge: ts=%lld tz=%d", (long long)ts, tz_min);
+            }
+        }
+    }
+
+    if (tz_updated && !time_updated && time_is_valid()) {
+        int64_t now_s = (int64_t)time(NULL);
+        ui_lock(); shell_time(now_s, tz_min); ui_unlock();
+    }
+
+    const char *gb = strstr(s, "GB(");
+    if (gb && (size_t)(gb - s) < len) {
+        const char *js = strchr(gb + 3, '{');
+        if (js && (size_t)(js - s) < len) {
+            int depth = 0;
+            bool in_str = false, esc = false;
+            const char *je = NULL;
+            for (const char *q = js; q < s + len; q++) {
+                char c = *q;
+                if (esc) { esc = false; continue; }
+                if (c == '\\' && in_str) { esc = true; continue; }
+                if (c == '"') { in_str = !in_str; continue; }
+                if (!in_str) {
+                    if (c == '{') depth++;
+                    else if (c == '}') {
+                        depth--;
+                        if (depth == 0) { je = q + 1; break; }
+                    }
+                }
+            }
+            if (je) handle_android_json(js, (size_t)(je - js));
+        }
     }
 }
 
@@ -362,6 +371,8 @@ static int gatt_and_cb(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt
         s_cts.active = false;
         ui_lock(); phone_link(PHONE_ON, 0); watch_notify_android_link(true); ui_unlock();
     }
+    s_and_rx_seen = true;
+
     int64_t now = esp_timer_get_time();
     if (s_and_len > 0 && now - s_and_last_us > 1500000LL) s_and_len = 0; /* сброс битого хвоста 1.5 с */
     s_and_last_us = now;
@@ -372,14 +383,14 @@ static int gatt_and_cb(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt
     uint16_t out = 0;
     ble_hs_mbuf_to_flat(ctxt->om, tmp, len, &out);
 
-    /* 1) Склеиваем фрагменты до '\n' (Web Bluetooth шлёт команды по 20 байт) */
+    /* 1) Склеиваем фрагменты до '\n' (Web Bluetooth / Gadgetbridge шлют чанками по MTU) */
     for (int i = 0; i < out; i++) {
         char c = (char)tmp[i];
         if (c == '\r') continue;
         if (c == '\n') {
             if (s_and_len > 0) {
                 s_and_rx[s_and_len] = 0;
-                handle_android_json(s_and_rx, (size_t)s_and_len);
+                handle_android_frame(s_and_rx, (size_t)s_and_len);
                 s_and_len = 0;
             }
             continue;
@@ -387,24 +398,51 @@ static int gatt_and_cb(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt
         if (s_and_len < (int)sizeof(s_and_rx) - 1) s_and_rx[s_and_len++] = c;
         else s_and_len = 0;
     }
-    /* 2) Целый JSON-объект без завершающего '\n' разбираем сразу (Android BLE app) */
-    if (s_and_len >= 2 && s_and_rx[0] == '{') {
-        int depth = 0;
-        bool in_str = false, esc = false;
-        for (int i = 0; i < s_and_len; i++) {
-            char c = s_and_rx[i];
-            if (esc) { esc = false; continue; }
-            if (c == '\\' && in_str) { esc = true; continue; }
-            if (c == '"') { in_str = !in_str; continue; }
-            if (!in_str) {
-                if (c == '{') depth++;
-                else if (c == '}') depth--;
+
+    /* 2) Целый JSON или Gadgetbridge-вызов без завершающего '\n' разбираем сразу */
+    if (s_and_len >= 2) {
+        int start = 0;
+        while (start < s_and_len && (unsigned char)s_and_rx[start] <= 0x20) start++;
+        if (start < s_and_len) {
+            if (s_and_rx[start] == '{') {
+                int depth = 0;
+                bool in_str = false, esc = false;
+                for (int i = start; i < s_and_len; i++) {
+                    char c = s_and_rx[i];
+                    if (esc) { esc = false; continue; }
+                    if (c == '\\' && in_str) { esc = true; continue; }
+                    if (c == '"') { in_str = !in_str; continue; }
+                    if (!in_str) {
+                        if (c == '{') depth++;
+                        else if (c == '}') depth--;
+                    }
+                }
+                if (depth == 0 && !in_str) {
+                    s_and_rx[s_and_len] = 0;
+                    handle_android_frame(s_and_rx, (size_t)s_and_len);
+                    s_and_len = 0;
+                }
+            } else if (s_and_rx[s_and_len - 1] == ')' || s_and_rx[s_and_len - 1] == ';') {
+                int pdepth = 0, bdepth = 0;
+                bool in_str = false, esc = false, saw_paren = false;
+                for (int i = start; i < s_and_len; i++) {
+                    char c = s_and_rx[i];
+                    if (esc) { esc = false; continue; }
+                    if (c == '\\' && in_str) { esc = true; continue; }
+                    if (c == '"') { in_str = !in_str; continue; }
+                    if (!in_str) {
+                        if (c == '(') pdepth++, saw_paren = true;
+                        else if (c == ')') pdepth--;
+                        else if (c == '{') bdepth++;
+                        else if (c == '}') bdepth--;
+                    }
+                }
+                if (saw_paren && pdepth == 0 && bdepth == 0 && !in_str) {
+                    s_and_rx[s_and_len] = 0;
+                    handle_android_frame(s_and_rx, (size_t)s_and_len);
+                    s_and_len = 0;
+                }
             }
-        }
-        if (depth == 0 && !in_str) {
-            s_and_rx[s_and_len] = 0;
-            handle_android_json(s_and_rx, (size_t)s_and_len);
-            s_and_len = 0;
         }
     }
     return 0;
@@ -414,39 +452,36 @@ static int gatt_dbg_cb(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt
 {
     (void)attr; (void)arg;
     if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
-        if (s_dbg_conn != conn) { s_dbg_conn = conn; s_dbg_since = esp_timer_get_time(); }
+        if (s_dbg_conn != conn) {
+            s_dbg_conn = conn;
+            s_dbg_since = esp_timer_get_time();
+            s_dbg_line.len = 0;
+        }
         if (conn == s_phone_conn) {
-            /* Подключилась веб-панель через debug GATT, а не Android-телефон:
-               освобождаем слот телефона, останавливаем CTS-опрос и снимаем
-               флаг Android-связи, чтобы браузер не считался телефоном. */
+            /* Подключилась веб-панель через debug GATT, а не Android-телефон */
             ble_npl_callout_stop(&s_cts_timer);
             s_cts.active = false;
             s_cts.conn = BLE_HS_CONN_HANDLE_NONE;
             s_cts.got_cts = false;
             s_phone_conn = BLE_HS_CONN_HANDLE_NONE;
             s_and_sub = false;
+            s_and_rx_seen = false;
             ui_lock();
-            phone_link(PHONE_OFF, 0); /* гасим "телефон онлайн" в UI: DISCONNECT уже не совпадёт */
+            phone_link(PHONE_OFF, 0);
             watch_notify_android_link(false);
             ui_unlock();
         }
-        static char line[220];
-        static int llen = 0;
         static int64_t dbg_last_us = 0;
         int64_t now = esp_timer_get_time();
-        /* Если чанк потерялся/пришёл с большой паузой — не портим следующую команду time... */
-        if (llen > 0 && now - dbg_last_us > 1500000LL) llen = 0;
+        if (now - dbg_last_us > 1500000LL) s_dbg_line.len = 0;
         dbg_last_us = now;
-        uint8_t d[200];
+        uint8_t d[512];
         uint16_t n = 0;
-        ble_hs_mbuf_to_flat(ctxt->om, d, sizeof d, &n);
+        if (ble_hs_mbuf_to_flat(ctxt->om, d, sizeof d, &n)) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
         for (int i = 0; i < n; i++) {
-            if (d[i] == '\r') continue;
-            if (d[i] == '\n') { line[llen] = 0; debug_line(line); llen = 0; }
-            else if (llen < (int)sizeof line - 1) line[llen++] = (char)d[i];
+            char *line = command_feed(&s_dbg_line, d[i]);
+            if (line) debug_line(line);
         }
-        /* Команды без завершающего \n тоже принимаем сразу, если буфер мал?
-           Нет: web UI всегда шлёт '\n'. Разбитые по MTU куски склеиваются выше. */
     }
     return 0;
 }
@@ -463,8 +498,6 @@ static int gatt_cts_srv_cb(uint16_t conn, uint16_t attr, struct ble_gatt_access_
         } else if (u == 0x2A0F && n >= 2) {
             int new_tz = ((int8_t)v[0] + (v[1] <= 8 ? v[1] : 0)) * 15;
             tz_save(new_tz);
-            /* Телефон может прислать локацию сразу после времени: пересчитываем UTC,
-               иначе часы остаются в старом часовом поясе до следующей синхронизации. */
             if (s_last_cts_local && esp_timer_get_time() - s_last_cts_local_us < 5000000LL) {
                 int64_t utc = s_last_cts_local - (int64_t)tz_min * 60LL;
                 if (utc >= 1735689600LL) {
@@ -497,20 +530,13 @@ static int gatt_cts_srv_cb(uint16_t conn, uint16_t attr, struct ble_gatt_access_
     return 0;
 }
 
-static int gatt_hid_cb(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *ctxt, void *arg)
+static int gatt_bat_cb(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *ctxt, void *arg)
 {
     (void)conn; (void)attr; (void)arg;
-    const ble_uuid_t *uuid = (ctxt->op == BLE_GATT_ACCESS_OP_READ_DSC || ctxt->op == BLE_GATT_ACCESS_OP_WRITE_DSC)
-                             ? ctxt->dsc->uuid : ctxt->chr->uuid;
-    uint16_t u = ble_uuid_u16(uuid);
-    if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR || ctxt->op == BLE_GATT_ACCESS_OP_WRITE_DSC) return 0;
-    if (u == 0x2A4A) return os_mbuf_append(ctxt->om, hid_info, sizeof hid_info) ? BLE_ATT_ERR_INSUFFICIENT_RES : 0;
-    if (u == 0x2A4B) return os_mbuf_append(ctxt->om, hid_report_map, sizeof hid_report_map) ? BLE_ATT_ERR_INSUFFICIENT_RES : 0;
-    if (u == 0x2908) { uint8_t r[2] = {0, 1}; return os_mbuf_append(ctxt->om, r, 2) ? BLE_ATT_ERR_INSUFFICIENT_RES : 0; }
-    if (u == 0x2A4E) { uint8_t p = 1; return os_mbuf_append(ctxt->om, &p, 1) ? BLE_ATT_ERR_INSUFFICIENT_RES : 0; }
-    if (u == 0x2A19) {
-        bool ch; int p = shell_battery_level(&ch);
-        uint8_t v = p < 0 ? 100 : (uint8_t)p;
+    if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
+        bool ch;
+        int p = shell_battery_level(&ch);
+        uint8_t v = p < 0 ? 100 : (p > 100 ? 100 : (uint8_t)p);
         return os_mbuf_append(ctxt->om, &v, 1) ? BLE_ATT_ERR_INSUFFICIENT_RES : 0;
     }
     return 0;
@@ -522,19 +548,6 @@ static const struct ble_gatt_svc_def gatt_svcs[] = {
         .characteristics = (struct ble_gatt_chr_def[]) {
             {.uuid = &CHR_AND_RX.u, .access_cb = gatt_and_cb, .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP},
             {.uuid = &CHR_AND_TX.u, .access_cb = gatt_and_cb, .val_handle = &h_and_tx, .flags = BLE_GATT_CHR_F_NOTIFY},
-            {0}
-        }
-    },
-    {
-        .type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = BLE_UUID16_DECLARE(0x1812),
-        .characteristics = (struct ble_gatt_chr_def[]) {
-            {.uuid = BLE_UUID16_DECLARE(0x2A4A), .access_cb = gatt_hid_cb, .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC},
-            {.uuid = BLE_UUID16_DECLARE(0x2A4B), .access_cb = gatt_hid_cb, .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC},
-            {.uuid = BLE_UUID16_DECLARE(0x2A4D), .access_cb = gatt_hid_cb, .val_handle = &h_hid_rep,
-             .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY | BLE_GATT_CHR_F_READ_ENC,
-             .descriptors = (struct ble_gatt_dsc_def[]){{.uuid = BLE_UUID16_DECLARE(0x2908), .att_flags = BLE_ATT_F_READ | BLE_ATT_F_READ_ENC, .access_cb = gatt_hid_cb}, {0}}},
-            {.uuid = BLE_UUID16_DECLARE(0x2A4C), .access_cb = gatt_hid_cb, .flags = BLE_GATT_CHR_F_WRITE_NO_RSP},
-            {.uuid = BLE_UUID16_DECLARE(0x2A4E), .access_cb = gatt_hid_cb, .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE_NO_RSP},
             {0}
         }
     },
@@ -551,7 +564,7 @@ static const struct ble_gatt_svc_def gatt_svcs[] = {
     {
         .type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = BLE_UUID16_DECLARE(0x180F),
         .characteristics = (struct ble_gatt_chr_def[]) {
-            {.uuid = BLE_UUID16_DECLARE(0x2A19), .access_cb = gatt_hid_cb, .val_handle = &h_bat, .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY},
+            {.uuid = BLE_UUID16_DECLARE(0x2A19), .access_cb = gatt_bat_cb, .val_handle = &h_bat, .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY},
             {0}
         }
     },
@@ -574,24 +587,19 @@ static int gap_event(struct ble_gap_event *e, void *arg)
         s_adv = false;
         if (e->connect.status == 0) {
             uint16_t c = e->connect.conn_handle;
-            s_and_len = 0; /* новый коннект: недособранный фрагмент прошлой сессии не клеим */
+            s_and_len = 0;
             if (s_phone_conn == BLE_HS_CONN_HANDLE_NONE) {
                 s_phone_conn = c;
                 s_conn_since = esp_timer_get_time();
                 s_and_sub = false;
+                s_and_rx_seen = false;
                 s_cts.retries = 0;
                 s_cts.got_cts = false;
                 s_cts.active = false;
                 ui_lock(); phone_link(PHONE_ON, 0); watch_notify_android_link(true); ui_unlock();
                 ble_gattc_exchange_mtu(c, NULL, NULL);
-                /* НЕ форсируем pairing через ble_gap_security_initiate(): это рвёт Web Bluetooth
-                   и часть Android-приложений. Android сам инициирует шифрование при доступе к HID
-                   (характеристики с BLE_GATT_CHR_F_READ_ENC) — тогда придёт BLE_GAP_EVENT_ENC_CHANGE.
-                   Фолбэк: если телефон не использует шифрование для CTS, опрашиваем через 1.2 с. */
                 ble_npl_callout_reset(&s_cts_timer, ble_npl_time_ms_to_ticks32(1200));
             } else if (c != s_dbg_conn) {
-                /* Второй пир не теряем: он станет "телефоном" при записи в gatt_and_cb()
-                   или при подписке на h_and_tx (Android-приложение переподключилось). */
                 ESP_LOGI(TAG, "2nd peer conn=%u kept (phone slot busy)", (unsigned)c);
             }
             advertise();
@@ -599,16 +607,20 @@ static int gap_event(struct ble_gap_event *e, void *arg)
         break;
     case BLE_GAP_EVENT_DISCONNECT: {
         uint16_t c = e->disconnect.conn.conn_handle;
-        if (c == s_phone_conn || c == s_dbg_conn) s_and_len = 0; /* не тащим хвост в новый коннект */
+        if (c == s_phone_conn || c == s_dbg_conn) s_and_len = 0;
         if (c == s_phone_conn) {
             ble_npl_callout_stop(&s_cts_timer);
             s_cts.active = false;
             s_cts.conn = BLE_HS_CONN_HANDLE_NONE;
             s_phone_conn = BLE_HS_CONN_HANDLE_NONE;
             s_and_sub = false;
+            s_and_rx_seen = false;
             ui_lock(); phone_link(PHONE_OFF, 0); watch_notify_android_link(false); ui_unlock();
         }
-        if (c == s_dbg_conn) s_dbg_conn = BLE_HS_CONN_HANDLE_NONE;
+        if (c == s_dbg_conn) {
+            s_dbg_conn = BLE_HS_CONN_HANDLE_NONE;
+            s_dbg_line.len = 0;
+        }
         if (!s_quiet) advertise();
         break;
     }
@@ -633,9 +645,9 @@ static int gap_event(struct ble_gap_event *e, void *arg)
     case BLE_GAP_EVENT_SUBSCRIBE:
         if (e->subscribe.attr_handle == h_and_tx) {
             if (e->subscribe.conn_handle != s_phone_conn) {
-                /* Android переподключился вторым пиром — забираем слот телефона */
                 s_phone_conn = e->subscribe.conn_handle;
                 s_conn_since = esp_timer_get_time();
+                s_and_rx_seen = false;
                 s_cts.retries = 0;
                 s_cts.got_cts = false;
                 s_cts.active = false;
@@ -669,18 +681,18 @@ static void advertise(void)
 {
     if (s_quiet || !s_synced || ble_gap_adv_active()) return;
 
+    /* Primary ADV <= 31 bytes: flags(3) + name(13) + appearance(4) + uuids16(6) = 26 bytes */
     struct ble_hs_adv_fields f = {0};
     f.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
     const char *name = ble_svc_gap_device_name();
     f.name = (uint8_t *)name; f.name_len = strlen(name); f.name_is_complete = 1;
     f.appearance = 0x00C1; f.appearance_is_present = 1;
     static const ble_uuid16_t adv_uuids[] = {
-        BLE_UUID16_INIT(0x1812),
         BLE_UUID16_INIT(0x1805),
         BLE_UUID16_INIT(0x180F),
     };
     f.uuids16 = (ble_uuid16_t *)adv_uuids;
-    f.num_uuids16 = 3;
+    f.num_uuids16 = 2;
     f.uuids16_is_complete = 1;
     int rc = ble_gap_adv_set_fields(&f);
     if (rc) ESP_LOGW(TAG, "adv_set_fields rc=%d", rc);
@@ -712,7 +724,7 @@ static void bt_query(phone_bt_t *out)
             .role = PEER_PHONE, .rssi = rssi,
             .secs = (int)((esp_timer_get_time() - s_conn_since) / 1000000),
             .encrypted = d.sec_state.encrypted, .bonded = d.sec_state.bonded,
-            .ready = true, .notify = true, .media = true, .cts = s_cts.got_cts
+            .ready = true, .cts = s_cts.got_cts, .bridge = s_and_sub || s_and_rx_seen
         };
     }
     if (s_dbg_conn != BLE_HS_CONN_HANDLE_NONE && s_dbg_conn != s_phone_conn) {
@@ -756,8 +768,6 @@ void ble_debug_send(const char *s, int n)
         struct os_mbuf *om = ble_hs_mbuf_from_flat(s + at, (uint16_t)k);
         int rc = om ? ble_gatts_notify_custom(c, h_dbg_tx, om) : BLE_HS_ENOMEM;
         if (rc == BLE_HS_ENOMEM || rc == BLE_HS_EBUSY) {
-            /* Ограниченные повторы: debug_task не должен зависнуть навсегда, если у хоста
-               кончились mbuf или notify временно занят. */
             if (++tries >= 20) return;
             vTaskDelay(pdMS_TO_TICKS(5));
             continue;
@@ -795,8 +805,6 @@ void ble_start(void)
     ble_hs_cfg.sm_bonding = 1;
     ble_hs_cfg.sm_sc = 1;
     ble_store_config_init();
-    phone_on_command(on_phone_cmd);
     phone_on_bt(bt_query, bt_act);
     nimble_port_freertos_init(host_task);
-    ESP_LOGI(TAG, "Android BLE + CTS ready");
 }

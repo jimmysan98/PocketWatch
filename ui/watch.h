@@ -20,6 +20,5 @@ void watch_eco(bool on);
 bool watch_eco_on(void);
 bool watch_display_on(void);
 int  watch_display_level(void);
-int  watch_steps(void);
 void watch_on_swipe(void (*cb)(int dir));
 void watch_notify_android_link(bool connected);

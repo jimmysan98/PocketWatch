@@ -20,7 +20,7 @@ void ble_debug_send(const char *s, int n);
 
 /* Лог батареи, настройки и консоль */
 void batlog_dump(void (*out)(const char *));
-void batlog_clear(void);
+bool batlog_clear(void);
 void debug_start(void);
 void debug_line(char *line);
 void settings_save(void);
@@ -39,6 +39,7 @@ void      power_mgr_boost(uint32_t ms);
 void      power_mgr_set_imu_fast(bool fast);
 void      power_mgr_set_eco(bool on);
 bool      power_mgr_is_eco(void);
+bool      power_mgr_user_eco(void);
 pm_mode_t power_mgr_mode(void);
 int       power_mgr_effective_bright(int user_pct, int display_level);
 uint32_t  power_mgr_imu_period_ms(void);
@@ -70,6 +71,7 @@ uint32_t wifi_mgr_scan_seq(void);
 int  wifi_mgr_scan_results(wifi_scan_ap_t *out, int max_n);
 void wifi_mgr_get_ip(char *buf, size_t n);
 const char *wifi_mgr_last_err(void);
+void wifi_mgr_set_high_perf(bool on);
 
 /* Потокобезопасное применение настроек кодека: I2C только под мьютексом и только когда
    esp_codec_dev_open() уже выполнен (устраняет гонку I2C между задачами audio/mic/AI). */
@@ -85,27 +87,38 @@ bool    audio_ctrl_mic_on(void);
 bool    audio_ctrl_spk_on(void);
 uint8_t audio_ctrl_vol(void);
 
-/* Прямой PCM-доступ для AI-бота */
+/* Прямой PCM-доступ для голосового ввода AI-ассистента (без TTS/озвучки) */
 void audio_set_ai_mode(bool active);
 int  audio_mic_read(int16_t *pcm, size_t samples);
-int  audio_spk_write(const int16_t *pcm, size_t bytes);
+void audio_mic_close(void);
 
 /* Погода (Open-Meteo HTTPS/HTTP + Android BLE) */
 void weather_net_init(void);
-void weather_net_set_loc(double lat, double lon, const char *city);
+bool weather_net_set_loc(double lat, double lon, const char *city);
 void weather_net_get_loc(double *lat, double *lon, char *city, size_t c_len);
 void weather_net_fetch_async(void);
 bool weather_net_busy(void);
 const char *weather_net_err(void);
 
-/* DeepSeek AI голосовой агент */
+/* DeepSeek AI (Chat/R1) + Deepgram Nova-3 / Groq STT (только текст на экране, без TTS) */
 void        ai_agent_init(void);
 void        ai_agent_open(void);
 void        ai_agent_close(void);
 void        ai_agent_ptt(bool pressed);
 void        ai_agent_submit_text(const char *user_text);
-void        ai_agent_set_key(const char *api_key);
-void        ai_agent_set_ws_url(const char *ws_url);
+bool        ai_agent_set_key(const char *api_key);
+bool        ai_agent_set_stt_key(const char *api_key);
+bool        ai_agent_set_stt_url(const char *url);
+bool        ai_agent_set_stt_model(const char *model);
+void        ai_agent_set_reasoner(bool on);
+bool        ai_agent_is_reasoner(void);
+void        ai_agent_clear_history(void);
+bool        ai_agent_has_key(void);
+bool        ai_agent_has_stt_key(void);
+void        ai_agent_get_stt_url(char *buf, size_t n);
+void        ai_agent_get_stt_model(char *buf, size_t n);
+uint32_t    ai_agent_rec_ms(void);
 int         ai_agent_state(void);
 const char *ai_agent_text(void);                    /* оставлено для совместимости */
-void        ai_agent_copy_text(char *dst, size_t n); /* потокобезопасное копирование статуса */
+/* Каждый получатель начинает с revision = 0 и хранит свой последний снимок. */
+bool        ai_agent_read_text(char *dst, size_t n, uint32_t *revision);

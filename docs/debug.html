@@ -19,6 +19,10 @@ header .k{color:var(--dim)}
 .dot.on{background:var(--good)}
 main{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:16px;padding:16px 20px;max-width:1440px;margin:0 auto}
 @media (max-width:1000px){main{grid-template-columns:1fr}}
+[hidden]{display:none!important}
+button:disabled{opacity:.5;cursor:default}
+main>*,section,.stat{min-width:0;overflow-wrap:anywhere}
+@media (max-width:550px){main{padding:10px}.grid.grid{grid-template-columns:repeat(2,minmax(0,1fr))}section{padding:12px}select{max-width:100%}}
 section{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px}
 h2{margin:0 0 12px;font-size:11px;color:var(--dim);text-transform:uppercase;letter-spacing:1.4px;font-weight:600}
 .grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
@@ -49,6 +53,7 @@ canvas{width:100%;height:180px;display:block;background:#0d0d0f;border:1px solid
   <span><span id="conn" class="dot"></span> <span id="via" class="k">—</span></span>
   <button id="usb" class="acc">USB</button>
   <button id="bt" class="blue">Bluetooth</button>
+  <button id="disconnect" hidden>Отключить</button>
   <span class="title" id="scr">OFFLINE</span>
   <span><span class="k">PM</span> <span id="pm">—</span></span>
   <span><span class="k">BAT</span> <span id="bat">—</span></span>
@@ -65,7 +70,6 @@ canvas{width:100%;height:180px;display:block;background:#0d0d0f;border:1px solid
       <div class="grid">
         <div class="stat"><span>Режим питания</span><b id="stPm">—</b></div>
         <div class="stat"><span>ЭКО</span><b id="stEco">—</b></div>
-        <div class="stat"><span>Шаги</span><b id="stSteps">—</b></div>
         <div class="stat"><span>Микрофон</span><b id="stMic">—</b></div>
         <div class="stat"><span>Динамик / Громк.</span><b id="stSpk">—</b></div>
         <div class="stat"><span>AI Статус</span><b id="stAi">—</b></div>
@@ -73,11 +77,10 @@ canvas{width:100%;height:180px;display:block;background:#0d0d0f;border:1px solid
     </section>
 
     <section>
-      <h2>График (RAM КБ / Шум дБ / Батарея %)</h2>
+      <h2>График (RAM КБ / Батарея %)</h2>
       <canvas id="chart" width="1000" height="320"></canvas>
       <div class="small" style="margin-top:6px">
         <span style="color:#0A84FF">■ Internal RAM (КБ)</span> ·
-        <span style="color:#FF9F0A">■ Микрофон (дБ)</span> ·
         <span style="color:#30D158">■ Батарея (%)</span>
       </div>
     </section>
@@ -113,28 +116,47 @@ canvas{width:100%;height:180px;display:block;background:#0d0d0f;border:1px solid
     </div>
     <div class="log" id="log"></div>
     <div class="row" style="margin:0">
-      <input type="text" id="cmd" placeholder="Команда (wifi SSID PASS | aikey sk-... | loc lat lon city | bright 80)">
+      <input type="text" id="cmd" placeholder="Команда (wifi SSID PASS | aikey sk-... | sttkey ... | sttmodel ... | loc lat lon city | bright 80)">
       <button id="sendBtn" class="acc">Отправить</button>
       <button id="clearBtn">Очистить</button>
     </div>
   </section>
 </main>
 
+<script src="watch-link.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 const PM_NAMES = ['ACTIVE', 'DIMMED', 'SLEEP', 'ECO', 'CRITICAL'];
-const AI_NAMES = ['OFF', 'CONNECTING', 'READY', 'LISTENING', 'THINKING', 'SPEAKING', 'ERROR'];
-const APPS = ['ai', 'weather', 'radar', 'clock', 'qr', 'noise', 'badge', 'timer', 'stopwatch', 'torch', 'games', 'style', 'notify', 'music', 'camera', 'bt', 'ball', 'xo', 'eight', 'coin', 'dice', 'maze'];
+const AI_NAMES = ['OFF', 'CONNECTING', 'READY', 'LISTENING', 'THINKING', 'ERROR'];
+const APPS = ['ai', 'wifi', 'weather', 'clock', 'stopwatch', 'games', 'style', 'bt', 'ball', 'xo', 'eight', 'dice', 'maze'];
 
 APPS.forEach(a => $('app').add(new Option(a, a)));
 $('app').onchange = e => { if (e.target.value) send('open ' + e.target.value); e.target.value = ''; };
 
-const SVC = '50495044-4247-4b45-5950-455400000001';
-const RX  = '50495044-4247-4b45-5950-455400000002';
-const TX  = '50495044-4247-4b45-5950-455400000003';
-
-let port = null, bt = null, btq = Promise.resolve(), st = null, alive = 0;
+let st = null, alive = 0;
 const samples = [];
+const link = new WatchLink(onLine, reason => {
+  st = null;
+  alive = 0;
+  samples.length = 0;
+  drawChart();
+  $('conn').classList.remove('on');
+  $('via').textContent = reason;
+  $('scr').textContent = 'OFFLINE';
+  for (const id of ['pm','bat','ram','psram','wifi','and','stPm','stEco','stMic','stSpk','stAi']) $(id).textContent = '—';
+  for (const id of ['bMic','bSpk','bEco']) $(id).classList.remove('on');
+  $('aiStateBox').textContent = 'AI: —';
+  setControls(false);
+}, msg => appendLog('sys', msg));
+
+function setControls(busy) {
+  const ready = !!link.session?.ready;
+  $('usb').disabled = busy || ready || !navigator.serial;
+  $('bt').disabled = busy || ready || !navigator.bluetooth;
+  $('disconnect').hidden = !ready;
+  document.querySelectorAll('main button:not(#clearBtn), #app').forEach(el => el.disabled = !ready);
+}
+setControls(false);
 
 function appendLog(cls, text) {
   const el = $('log');
@@ -147,64 +169,25 @@ function appendLog(cls, text) {
 }
 
 async function send(c) {
-  appendLog('tx', '> ' + c);
-  const data = new TextEncoder().encode(c + '\n');
-  if (port && port.writable) {
-    const w = port.writable.getWriter();
-    await w.write(data);
-    w.releaseLock();
-  } else if (bt) {
-    btq = btq.then(() => bt.writeValueWithoutResponse(data)).catch(() => {});
-    return btq;
-  }
+  const shown = /^\s*(wifi|aikey|sttkey|stturl)\s/i.test(c) ? c.trim().split(/\s/)[0] + ' ••••' : c;
+  if (await link.send(c)) appendLog('tx', '> ' + shown);
 }
 
-$('usb').onclick = async () => {
+async function connect(kind) {
+  setControls(true);
   try {
-    port = await navigator.serial.requestPort({filters: [{usbVendorId: 0x303a}]});
-    await port.open({baudRate: 115200});
-    try { await port.setSignals({dataTerminalReady: false, requestToSend: false}); } catch (e) {}
-    $('via').textContent = 'USB';
-    appendLog('sys', '[USB connected]');
-    (async () => {
-      const dec = new TextDecoder(), r = port.readable.getReader();
-      let acc = '';
-      try {
-        for (;;) {
-          const {value, done} = await r.read();
-          if (done) break;
-          acc += dec.decode(value, {stream: true});
-          let i;
-          while ((i = acc.indexOf('\n')) >= 0) {
-            onLine(acc.slice(0, i).replace(/\r$/, ''));
-            acc = acc.slice(i + 1);
-          }
-        }
-      } catch (e) { $('via').textContent = 'USB отключён'; }
-    })();
-    setTimeout(() => send('config'), 500);
-  } catch (e) { if (e.name !== 'NotFoundError') $('via').textContent = 'USB: ' + e.message; }
-};
-
-$('bt').onclick = async () => {
-  try {
-    const dev = await navigator.bluetooth.requestDevice({filters: [{name: 'PocketWatch'}], optionalServices: [SVC]});
-    const srv = await dev.gatt.connect(), svc = await srv.getPrimaryService(SVC);
-    const tx = await svc.getCharacteristic(TX);
-    bt = await svc.getCharacteristic(RX);
-    let acc = '';
-    tx.addEventListener('characteristicvaluechanged', e => {
-      acc += new TextDecoder().decode(e.target.value);
-      let i;
-      while ((i = acc.indexOf('\n')) >= 0) { onLine(acc.slice(0, i)); acc = acc.slice(i + 1); }
-    });
-    await tx.startNotifications();
-    dev.addEventListener('gattserverdisconnected', () => { bt = null; $('via').textContent = 'BLE потерян'; });
-    $('via').textContent = 'Bluetooth';
-    appendLog('sys', '[BLE connected]');
-    send('config');
-  } catch (e) { if (e.name !== 'NotFoundError') $('via').textContent = 'BLE: ' + e.message; }
-};
+    await link.connect(kind);
+    $('via').textContent = kind;
+    appendLog('sys', '[' + kind + ' подключён]');
+    await send('config');
+  } catch (error) {
+    if (error.name !== 'NotFoundError') appendLog('sys', error.message);
+  } finally { setControls(false); }
+}
+$('usb').onclick = () => connect('USB');
+$('bt').onclick = () => connect('BLE');
+$('disconnect').onclick = () => link.close();
+window.addEventListener('pagehide', () => link.close());
 
 document.querySelectorAll('[data-c]').forEach(b => b.onclick = () => send(b.dataset.c));
 $('bMic').onclick = () => send('mic ' + (st && st.mic ? 0 : 1));
@@ -233,7 +216,6 @@ function drawChart() {
   g.strokeStyle = '#222'; g.lineWidth = 1;
   for (let k = 0; k <= 4; k++) { const y = 12 + k * (H - 24) / 4; g.beginPath(); g.moveTo(0, y); g.lineTo(W, y); g.stroke(); }
   plot(s => s.ram, '#0A84FF', maxRam);
-  plot(s => s.db < 0 ? 0 : s.db, '#FF9F0A', 100);
   plot(s => s.bat < 0 ? 0 : s.bat, '#30D158', 100);
 }
 
@@ -253,10 +235,9 @@ function onLine(l) {
 
       $('stPm').textContent = PM_NAMES[st.pm] || st.pm;
       $('stEco').textContent = st.eco ? 'ВКЛ' : 'ВЫКЛ';
-      $('stSteps').textContent = String(st.st);
-      $('stMic').textContent = st.mic ? (st.db >= 0 ? `${st.db} дБ` : 'ВКЛ') : 'ВЫКЛ';
+      $('stMic').textContent = st.mic ? 'ВКЛ' : 'ВЫКЛ';
       $('stSpk').textContent = `${st.spk ? 'ВКЛ' : 'ВЫКЛ'} (${st.vol}%)`;
-      $('stAi').textContent = AI_NAMES[st.ai] || String(st.ai);
+      $('stAi').textContent = AI_NAMES[st.ai] ?? String(st.ai);
 
       $('bMic').classList.toggle('on', !!st.mic);
       $('bSpk').classList.toggle('on', !!st.spk);

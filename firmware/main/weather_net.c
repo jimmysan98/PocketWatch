@@ -43,29 +43,44 @@ static void try_sync_time_iso_gmt(const char *iso)
     }
 }
 
+static bool valid_location(double lat, double lon)
+{
+    return lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180;
+}
+
 void weather_net_init(void)
 {
     nvs_handle_t h;
     if (nvs_open("pw_loc", NVS_READONLY, &h) == ESP_OK) {
-        size_t n = sizeof s_lat; nvs_get_blob(h, "lat", &s_lat, &n);
-        n = sizeof s_lon; nvs_get_blob(h, "lon", &s_lon, &n);
-        n = sizeof s_city; nvs_get_str(h, "city", s_city, &n);
+        double lat, lon;
+        size_t a = sizeof lat, b = sizeof lon, n = sizeof s_city;
+        if (nvs_get_blob(h, "lat", &lat, &a) == ESP_OK && a == sizeof lat &&
+            nvs_get_blob(h, "lon", &lon, &b) == ESP_OK && b == sizeof lon && valid_location(lat, lon)) {
+            s_lat = lat;
+            s_lon = lon;
+            nvs_get_str(h, "city", s_city, &n);
+        }
         nvs_close(h);
     }
 }
 
-void weather_net_set_loc(double lat, double lon, const char *city)
+bool weather_net_set_loc(double lat, double lon, const char *city)
 {
-    s_lat = lat; s_lon = lon;
-    if (city && city[0]) snprintf(s_city, sizeof s_city, "%s", city);
+    if (!valid_location(lat, lon)) return false;
+    if (!city || !*city) city = s_city;
+    if (strlen(city) >= sizeof s_city) return false;
+    if (lat == s_lat && lon == s_lon && !strcmp(s_city, city)) return true;
     nvs_handle_t h;
-    if (nvs_open("pw_loc", NVS_READWRITE, &h) == ESP_OK) {
-        nvs_set_blob(h, "lat", &s_lat, sizeof s_lat);
-        nvs_set_blob(h, "lon", &s_lon, sizeof s_lon);
-        nvs_set_str(h, "city", s_city);
-        nvs_commit(h);
-        nvs_close(h);
-    }
+    if (nvs_open("pw_loc", NVS_READWRITE, &h) != ESP_OK) return false;
+    bool ok = nvs_set_blob(h, "lat", &lat, sizeof lat) == ESP_OK &&
+              nvs_set_blob(h, "lon", &lon, sizeof lon) == ESP_OK &&
+              nvs_set_str(h, "city", city) == ESP_OK && nvs_commit(h) == ESP_OK;
+    nvs_close(h);
+    if (!ok) return false;
+    s_lat = lat;
+    s_lon = lon;
+    if (city != s_city) strcpy(s_city, city);
+    return true;
 }
 
 void weather_net_get_loc(double *lat, double *lon, char *city, size_t c_len)
@@ -101,6 +116,7 @@ static int http_fetch(const char *url, bool use_crt, char *resp, size_t rcap, in
     };
     esp_http_client_handle_t cli = esp_http_client_init(&cfg);
     if (!cli) return -1;
+    esp_http_client_set_header(cli, "Accept-Encoding", "identity");
     int total = -1;
     *out_code = 0;
     esp_err_t err = esp_http_client_open(cli, 0);
@@ -127,7 +143,11 @@ static bool parse_open_meteo(const char *resp, int len)
 {
     cJSON *j = cJSON_ParseWithLength(resp, (size_t)len);
     cJSON *cur = j ? cJSON_GetObjectItem(j, "current") : NULL;
-    if (!cur) {
+    if (!cJSON_IsObject(cur) ||
+        !cJSON_IsNumber(cJSON_GetObjectItem(cur, "temperature_2m")) ||
+        !cJSON_IsNumber(cJSON_GetObjectItem(cur, "relative_humidity_2m")) ||
+        !cJSON_IsNumber(cJSON_GetObjectItem(cur, "wind_speed_10m")) ||
+        !cJSON_IsNumber(cJSON_GetObjectItem(cur, "weather_code"))) {
         cJSON_Delete(j);
         return false;
     }
@@ -154,8 +174,8 @@ static void fetch_task(void *arg)
     s_err[0] = 0;
     if (ble_android_connected()) ble_android_send_json("{\"c\":\"sync_weather\"}\n");
 
-    char ssid[33] = {0}, pass[65] = {0};
-    wifi_mgr_get_creds(ssid, sizeof ssid, pass, sizeof pass);
+    char ssid[33] = {0};
+    wifi_mgr_get_creds(ssid, sizeof ssid, NULL, 0);
     if (!ssid[0]) {
         snprintf(s_err, sizeof s_err, "Нет Wi-Fi");
         s_busy = false;
@@ -194,6 +214,7 @@ static void fetch_task(void *arg)
             "http://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f"
             "&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m"
             "&wind_speed_unit=ms&timezone=GMT", s_lat, s_lon);
+        wifi_mgr_set_high_perf(true);
         int n = http_fetch(url, false, resp, 4096, &code);
         bool ok = (code == 200 && n > 0 && parse_open_meteo(resp, n));
         if (!ok) {
@@ -222,6 +243,7 @@ static void fetch_task(void *arg)
     /* Ждём ещё немного SNTP, если время всё ещё невалидно */
     for (int k = 0; k < 15 && !time_is_valid(); k++) vTaskDelay(pdMS_TO_TICKS(100));
 
+    wifi_mgr_set_high_perf(false);
     wifi_mgr_release();
     s_busy = false;
     vTaskDelete(NULL);

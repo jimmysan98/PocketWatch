@@ -9,6 +9,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "lwip/ip4_addr.h"
 #include "nvs.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -122,6 +123,14 @@ static void wifi_ev(void *arg, esp_event_base_t base, int32_t id, void *data)
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *ev = (ip_event_got_ip_t *)data;
         if (ev) snprintf(s_ip, sizeof s_ip, IPSTR, IP2STR(&ev->ip_info.ip));
+        if (s_netif) {
+            esp_netif_dns_info_t dns = {0};
+            dns.ip.type = ESP_IPADDR_TYPE_V4;
+            IP4_ADDR(&dns.ip.u_addr.ip4, 1, 1, 1, 1);
+            esp_netif_set_dns_info(s_netif, ESP_NETIF_DNS_BACKUP, &dns);
+            IP4_ADDR(&dns.ip.u_addr.ip4, 8, 8, 8, 8);
+            esp_netif_set_dns_info(s_netif, ESP_NETIF_DNS_FALLBACK, &dns);
+        }
         s_connected = true;
         s_connecting = false;
         s_retries = 0;
@@ -386,6 +395,14 @@ void wifi_mgr_get_ip(char *buf, size_t n)
 }
 
 const char *wifi_mgr_last_err(void) { return s_last_err; }
+
+void wifi_mgr_set_high_perf(bool on)
+{
+    if (!s_mtx) return;
+    xSemaphoreTake(s_mtx, portMAX_DELAY);
+    if (s_started) esp_wifi_set_ps(on ? WIFI_PS_NONE : WIFI_PS_MIN_MODEM);
+    xSemaphoreGive(s_mtx);
+}
 
 static void scan_task(void *arg)
 {

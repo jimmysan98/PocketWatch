@@ -17,8 +17,7 @@ const theme_t themes[TH_COUNT] = {
     [TH_SILENCE] = {.name = "Тишина", .bg = 0x000000, .text = 0xF2F2F2, .dim = 0x8C8C8C, .faint = 0x262626, .panel = 0x1A1A1A,
                     .accent = 0xFF3B30, .good = 0xF2F2F2, .small = &font_silence_20, .tiny = &font_silence_20, .tiny_bold = &font_silence_20, .body = &font_silence_28,
                     .digits = &font_silence_96, .caps = true, .radius = LV_RADIUS_CIRCLE, .icons = ICONS_OUTLINE,
-                    .clock = CLOCK_DOTS, .meter = METER_DOTS, .menu = MENU_HONEYCOMB,
-                    .hidden = true /* the honeycomb lags on the board; back when it is fast */},
+                    .clock = CLOCK_DOTS, .meter = METER_DOTS, .menu = MENU_LIST, .hidden = true},
     [TH_INSTRUMENT] = {.name = "Приборка", .bg = 0x000000, .text = 0xE8E6E1, .dim = 0xA3A09A, .faint = 0x2A2A2A, .panel = 0x1C1C1C,
                        .accent = 0xFF5A1F, .good = 0xE8E6E1, .small = &font_instr_20, .tiny = &font_instr_20, .tiny_bold = &font_instr_20, .body = &font_instr_28,
                        .digits = &font_instr_96, .big = &font_instr_56, .title = &font_instr_40, .caps = true, .radius = 6, .icons = ICONS_OUTLINE, .clock = CLOCK_DIAL,
@@ -26,15 +25,15 @@ const theme_t themes[TH_COUNT] = {
     [TH_APPLE] = {.name = "Apple", .bg = 0x000000, .text = 0xFFFFFF, .dim = 0x8E8E93, .faint = 0x282828, .panel = 0x181818,
                   .accent = 0x0A84FF, .good = 0x30D158, .small = &font_apple_20, .tiny = &font_apple_20, .tiny_bold = &font_apple_20, .body = &font_apple_28, .digits = &font_apple_96,
                   .caps = false, .radius = LV_RADIUS_CIRCLE, .icons = ICONS_GLASS, .clock = CLOCK_BIG, .meter = METER_BAR,
-                  .menu = MENU_HONEYCOMB, .hidden = false},
+                  .menu = MENU_LIST, .hidden = true},
     [TH_DIAG] = {.name = "Диагностика", .bg = 0x3A1F1B, .text = 0xE6D8C3, .dim = 0xB9A592, .faint = 0x5A3530, .panel = 0x4A2A26,
                  .accent = 0xE6D8C3, .good = 0xE6D8C3, .grid = 0x5A3530, .mute = 0x8A6A60, .off = 0x4F2B26, .small = &font_diag_20, .body = &font_diag_28,
                  .digits = &font_diag_96, .big = &font_diag_56, .title = &font_diag_40, .tiny = &font_diag_16, .tiny_bold = &font_diag_16b, .button = &font_diag_20b, .caps = true, .radius = 0, .icons = ICONS_BLOCKS, .clock = CLOCK_BLOCKS,
                  .meter = METER_BLOCKS, .menu = MENU_LIST},
 };
 
-const theme_t *th = &themes[TH_APPLE];
-void theme_select(int i) { th = &themes[i >= 0 && i < TH_COUNT ? i : TH_APPLE]; }
+const theme_t *th = &themes[TH_INSTRUMENT];
+void theme_select(int i) { th = &themes[(i >= 0 && i < TH_COUNT && !themes[i].hidden) ? i : TH_INSTRUMENT]; }
 uint32_t th_mute(void) { return th->mute ? th->mute : th->dim; } /* the terminal's extra inks, or the nearest */
 uint32_t th_off(void) { return th->off ? th->off : th->faint; }
 int theme_index(void) { return (int)(th - themes); }

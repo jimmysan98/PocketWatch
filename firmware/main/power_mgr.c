@@ -1,4 +1,5 @@
 #include "board.h"
+#include "screen_power.h"
 #include "bsp/esp-bsp.h"
 #include "driver/gpio.h"
 #include "esp_log.h"
@@ -14,7 +15,6 @@ static const char *TAG = "power_mgr";
 #define BOOT_GPIO       GPIO_NUM_0
 #define ECO_AUTO_PCT    15
 #define CRIT_BAT_PCT    5
-#define ECO_MAX_BRIGHT  55
 
 static esp_pm_lock_handle_t s_lock_cpu = NULL;
 static esp_pm_lock_handle_t s_lock_apb = NULL;
@@ -114,6 +114,7 @@ void power_mgr_set_imu_fast(bool fast) { s_imu_fast = fast; }
 
 void power_mgr_set_eco(bool on)
 {
+    if (s_eco_user == on) return;
     s_eco_user = on;
     nvs_handle_t h;
     if (nvs_open("pw_pm", NVS_READWRITE, &h) == ESP_OK) {
@@ -125,14 +126,12 @@ void power_mgr_set_eco(bool on)
 }
 
 bool      power_mgr_is_eco(void) { return s_eco_user || s_eco_auto; }
+bool      power_mgr_user_eco(void) { return s_eco_user; }
 pm_mode_t power_mgr_mode(void)   { return s_mode; }
 
 int power_mgr_effective_bright(int user_pct, int display_level)
 {
-    if (display_level <= 0) return 0;
-    int cap = power_mgr_is_eco() ? ECO_MAX_BRIGHT : user_pct;
-    int eff = cap * display_level / 100;
-    return eff < 8 ? 8 : eff;
+    return screen_brightness(user_pct, display_level, power_mgr_is_eco());
 }
 
 uint32_t power_mgr_imu_period_ms(void)
@@ -147,8 +146,8 @@ uint32_t power_mgr_lvgl_cap_ms(void)
 {
     if (s_mode == PM_SLEEP) return 100;
     if (power_mgr_is_eco() || s_mode == PM_DIMMED) return 33;
-    if (esp_timer_get_time() < s_boost_until_us || s_imu_fast) return 10;
-    return 25;
+    if (esp_timer_get_time() < s_boost_until_us || s_imu_fast) return 8;
+    return 16;
 }
 
 void power_mgr_enter_deep_sleep(void)

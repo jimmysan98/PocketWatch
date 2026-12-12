@@ -12,8 +12,8 @@ void shell_gyro(float gx, float gy, float gz, float dt); /* gyroscope in deg/s, 
 void shell_button(int id);                              /* top PIP_BTN_PWR = menu / open, bottom PIP_BTN_BOOT = AI / back */
 void shell_button_up(int id);                           /* a key let go (only the bottom one tells: the top is the PMU's) */
 const char *shell_where(void);                          /* "watch", "menu" or the open app's id */
-enum { MENU_HONEYCOMB, MENU_CAROUSEL, MENU_LIST };
-void shell_set_menu_style(int style);                   /* honeycomb, the first carousel, or a vertical list */
+enum { MENU_LIST };
+void shell_set_menu_style(int style);                   /* fast vertical list */
 void shell_set_theme(int theme);                        /* TH_* from theme.h: restyles the menu and the apps */
 int shell_menu_style(void);
 bool shell_open(const char *id);                        /* jump straight into an app */
@@ -44,4 +44,3 @@ int64_t shell_local_time(void);        /* seconds, already shifted to the local 
 void shell_battery(int percent, bool charging); /* from the power chip; -1 = unknown */
 int shell_battery_level(bool *charging);        /* -1 = unknown */
 const char *shell_battery_text(void);           /* "82%", "82%+" while charging, "--" */
-lv_draw_buf_t *shell_icon(int icon);   /* the carousel's icon sprite, to reuse inside an app */

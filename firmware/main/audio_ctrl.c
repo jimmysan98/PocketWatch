@@ -1,5 +1,4 @@
 #include "board.h"
-#include "mic.h"
 #include "voice.h"
 #include "nvs.h"
 #include "esp_log.h"
@@ -7,7 +6,7 @@
 
 static const char *TAG = "audio_ctrl";
 static volatile bool s_mic_on = true;
-static volatile bool s_spk_on = true;
+static volatile bool s_spk_on = false;
 static volatile uint8_t s_vol = 75;
 
 extern esp_codec_dev_handle_t g_spk_dev;
@@ -44,7 +43,7 @@ void audio_ctrl_set_mic(bool on)
 {
     s_mic_on = on;
     audio_hw_apply_mic(on); /* I2C ES7210 — только под мьютексом и при открытом кодеке */
-    if (!on) mic_stop();
+    if (!on) audio_mic_close();
     save_nvs();
     ESP_LOGI(TAG, "MIC -> %s", on ? "ON" : "MUTED");
 }

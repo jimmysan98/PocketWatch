@@ -6,6 +6,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
 extern const lv_font_t font_apple_20, font_apple_28, font_apple_96;
@@ -13,6 +14,9 @@ extern const lv_font_t font_apple_20, font_apple_28, font_apple_96;
 static weather_info_t s_w = {.valid = false, .city = "Ташкент", .desc = "Нет данных"};
 static lv_obj_t *s_lbl_city, *s_lbl_sign, *s_lbl_temp, *s_lbl_deg, *s_lbl_desc, *s_lbl_det, *s_lbl_src, *s_btn_lbl;
 static lv_timer_t *s_tmr;
+static bool s_force_draw, s_c_valid, s_c_busy, s_c_setup;
+static int64_t s_c_upd;
+static char s_c_err[48];
 
 const char *weather_code_desc(int c)
 {
@@ -45,9 +49,26 @@ static void render_weather(lv_timer_t *t)
 {
     (void)t;
     if (!s_lbl_temp) return;
-    lv_label_set_text(s_lbl_city, s_w.city);
     bool busy = weather_net_busy();
     const char *err = weather_net_err();
+    char ssid[33] = {0}, pass[65] = {0};
+    bool need_setup = false;
+    if (!s_w.valid) {
+        wifi_mgr_get_creds(ssid, sizeof ssid, pass, sizeof pass);
+        need_setup = (!ssid[0] && !ble_android_connected());
+    }
+    if (!s_force_draw && s_w.valid == s_c_valid && s_w.updated_s == s_c_upd &&
+        busy == s_c_busy && need_setup == s_c_setup && strcmp(err, s_c_err) == 0) {
+        return;
+    }
+    s_force_draw = false;
+    s_c_valid = s_w.valid;
+    s_c_upd = s_w.updated_s;
+    s_c_busy = busy;
+    s_c_setup = need_setup;
+    snprintf(s_c_err, sizeof s_c_err, "%s", err);
+
+    lv_label_set_text(s_lbl_city, s_w.city);
     if (s_w.valid) {
         char b[96];
         int tr = (int)lroundf(s_w.temp_c);
@@ -60,9 +81,6 @@ static void render_weather(lv_timer_t *t)
         lv_label_set_text(s_lbl_det, b);
         lv_label_set_text(s_lbl_src, s_w.from_android ? "Android" : "Open-Meteo");
     } else {
-        char ssid[33] = {0}, pass[65] = {0};
-        wifi_mgr_get_creds(ssid, sizeof ssid, pass, sizeof pass);
-        bool need_setup = (!ssid[0] && !ble_android_connected());
         lv_label_set_text(s_lbl_sign, "--");
         lv_label_set_text(s_lbl_temp, "");
         lv_label_set_text(s_lbl_deg, "°");
@@ -148,6 +166,7 @@ void app_weather_open(lv_obj_t *scr)
     lv_label_set_text(s_btn_lbl, "ОБНОВИТЬ");
     lv_obj_center(s_btn_lbl);
 
+    s_force_draw = true;
     render_weather(NULL);
     weather_request_refresh();
     s_tmr = lv_timer_create(render_weather, 500, NULL);
