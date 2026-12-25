@@ -1,68 +1,70 @@
+**English** | [Русский](README.ru.md)
+
 # PocketWatch
 
-Прошивка и веб-панель управления для часов на Waveshare ESP32-S3-Touch-AMOLED-1.75C.
+Firmware and a web control panel for the Waveshare ESP32-S3-Touch-AMOLED-1.75C smartwatch board.
 
-В проект входят круглый AMOLED-экран 466 × 466, сенсорное управление, приложения и игры, диагностика, связь с Android по Bluetooth, Wi-Fi, прогноз погоды и чат DeepSeek с голосовым вводом.
+The project includes a round 466 × 466 AMOLED display, touch controls, apps and games, diagnostics, Bluetooth connectivity with Android, Wi-Fi, weather forecasts, and a DeepSeek chat with voice input.
 
-## Быстрый запуск
+## Quick start
 
-### Веб-панель
+### Web control panel
 
-1. В Windows запустите [Watch-Windows.bat](Watch-Windows.bat) или откройте [docs/index.html](docs/index.html) в актуальном Chrome или Edge.
-2. Подключите часы по USB или Bluetooth и дождитесь загрузки настроек.
-3. Для обновления прошивки откройте вкладку «Прошить / обновить» и подключите часы по USB. Не отключайте кабель до завершения загрузки.
+1. On Windows, run [Watch-Windows.bat](Watch-Windows.bat) or open [docs/index.html](docs/index.html) in a recent version of Chrome or Edge.
+2. Connect the watch via USB or Bluetooth and wait for its settings to load.
+3. To update firmware, open the Flash / Update tab ( «Прошить / обновить» ) and connect the watch using USB. Do not disconnect the cable until the process finishes.
 
-Для обновления браузер загружает esptool-js из сети. Прошивка устройства перезаписывает установленную программу. Настройки часов при штатном обновлении сохраняются.
+For firmware updates, the browser downloads esptool-js over the Internet. Flashing overwrites the existing device firmware. Watch settings are retained during a normal update.
 
-### Сборка прошивки
+### Building the firmware
 
-Установите ESP-IDF 5.5 с компонентами из [firmware/main/idf_component.yml](firmware/main/idf_component.yml) и откройте соответствующий терминал ESP-IDF.
+Install ESP-IDF 5.5 with the components listed in [firmware/main/idf_component.yml](firmware/main/idf_component.yml), then open an ESP-IDF terminal.
 
-В Linux или macOS запустите из корня проекта:
+On Linux or macOS, run from the project root:
 
     ./tools/release.sh
 
-В Windows запустите из PowerShell ESP-IDF:
+On Windows, run in ESP-IDF PowerShell:
 
     .\tools\build.ps1
 
-Скрипты собирают приложение для ESP32-S3 и обновляют пакет прошивки для веб-панели. Для первой сборки понадобится доступ к реестру компонентов ESP-IDF. Подключать часы для сборки не требуется.
+The scripts build the ESP32-S3 application and update the firmware package for the web panel. The first build requires access to the ESP-IDF component registry. You do not need to connect the watch to build the firmware.
 
-## Возможности
+## Features
 
-- Циферблат, меню приложений, темы, часы, секундомер и игры.
-- AMOLED-дисплей с сенсорным экраном, акселерометром, гироскопом и управлением питанием.
-- Bluetooth LE для связи с Android и панели диагностики.
-- Настройка Wi-Fi, погоды Open-Meteo и часового пояса.
-- Чат DeepSeek, режим Reasoner и голосовой ввод через Deepgram или Groq.
-- USB- и Bluetooth-консоль с телеметрией и журналом батареи.
-- Обновление прошивки через браузер по USB.
+- Watch face, application menu, themes, clock, stopwatch and games.
+- Touch AMOLED display, accelerometer, gyroscope and power management.
+- Bluetooth LE connection with Android and the diagnostics panel.
+- Wi-Fi, Open-Meteo weather and time zone settings.
+- DeepSeek chat, Reasoner mode, and voice input through Deepgram or Groq.
+- USB and Bluetooth console with telemetry and battery logging.
+- Browser-based firmware updates over USB.
 
-Настраивайте секреты Wi-Fi и API через панель или часы. Не записывайте настоящие ключи и пароли в исходники и публичные Issues.
+Configure Wi-Fi and API credentials through the panel or watch. Never commit real keys or passwords or paste them in public Issues.
 
-## Структура проекта
+## Project structure
 
-| Путь | Назначение |
+| Path | Purpose |
 | --- | --- |
-| [firmware/](firmware/) | Проект ESP-IDF, компоненты, настройки платы и таблица разделов flash. |
-| [firmware/main/](firmware/main/) | Запуск часов, дисплей, Bluetooth, питание, погода, Wi-Fi и AI. |
-| [ui/](ui/) | LVGL-интерфейс, циферблат, приложения, игры и шрифты. |
-| [docs/](docs/) | Веб-панель, консоль диагностики и пакет для прошивания. |
-| [tools/](tools/) | Сборка и упаковка бинарных образов. |
-| [tests/](tests/) | Автономные проверки кода устройства и панели. |
-| [docs/architecture.md](docs/architecture.md) | Краткое описание устройства проекта. |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | Правила внесения изменений и сборки. |
+| [firmware/](firmware/) | ESP-IDF project, components, board configuration and flash partition table. |
+| [firmware/main/](firmware/main/) | Watch startup, display, Bluetooth, power, weather, Wi-Fi and AI. |
+| [ui/](ui/) | LVGL interface, watch face, apps, games and fonts. |
+| [docs/](docs/) | Web panel, diagnostics console and firmware package. |
+| [tools/](tools/) | Binary image build and packaging scripts. |
+| [tests/](tests/) | Standalone checks for device and panel code. |
+| [docs/architecture.md](docs/architecture.md) | Brief project architecture guide. |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Contribution and build guidelines. |
 
-## Веб-панель и прошивка
+## Web panel and firmware
 
-Для автономного запуска скопируйте папку [docs/](docs/) целиком. Страница [index.html](docs/index.html) использует [watch-link.js](docs/watch-link.js), а [docs/firmware/firmware.js](docs/firmware/firmware.js) содержит образы для прошивки. Пакет формируется [tools/pack_web.py](tools/pack_web.py) из результатов сборки и не редактируется вручную.
+To run the panel locally, copy the entire [docs/](docs/) directory. [index.html](docs/index.html) uses [watch-link.js](docs/watch-link.js), and [docs/firmware/firmware.js](docs/firmware/firmware.js) contains the firmware images. [tools/pack_web.py](tools/pack_web.py) creates the package from build outputs; do not edit it by hand.
 
-Для подключения часов браузеру нужна поддержка Web Serial или Web Bluetooth. В консоли диагностики можно отправить команду config, чтобы запросить параметры часов и проверить соединение.
+Connecting the watch requires a browser that supports Web Serial or Web Bluetooth. In the diagnostics console, send the `config` command to request settings and verify the connection.
 
-## Диагностика батареи
+## Battery diagnostics
 
-На вкладке диагностики можно выгрузить минутный журнал заряда и потребления. CSV содержит напряжение, заряд и долю времени с включённым экраном. Для сравнения автономности начните запись на полностью заряженных часах и выгрузите журнал после использования.
+The diagnostics tab can export a minute-by-minute charge and power consumption log. The CSV contains voltage, battery charge and the fraction of time the screen was on. To compare battery life, begin logging with a fully charged watch and export the log after use.
 
-## Лицензия
+## License
 
-Проект распространяется по [лицензии MIT](LICENSE).
+MIT — see [LICENSE](LICENSE).
